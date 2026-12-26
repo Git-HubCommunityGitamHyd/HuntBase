@@ -1,13 +1,14 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { clues, events, scans, teams } from "@/db/schema";
+import { gameClock } from "@/lib/gameplay/hunt-lifecycle";
+import { eventPauses, clues, events, scans, teams } from "@/db/schema";
 import { getSession } from "@/lib/auth/session";
 
 export async function GET(request: NextRequest) {
     try {
         // High-priority Issue 4: Authenticate progress requests
-        const session = await getSession(request);
+        const session = await getSession(request) ?? await getSession(request, "admin");
         if (!session) {
             return NextResponse.json(
                 { success: false, message: "Authentication required" },
@@ -27,7 +28,7 @@ export async function GET(request: NextRequest) {
             return NextResponse.json({ success: false, message: "Team not found" }, { status: 404 });
         }
 
-        const [event] = await db.select().from(events).where(eq(events.id, team.eventId)).limit(1);
+        const [event] = await db.select().from(events).where(and(eq(events.id, team.eventId), eq(events.organizationId, team.organizationId))).limit(1);
         if (!event) {
             return NextResponse.json({ success: false, message: "Event not found" }, { status: 404 });
         }
@@ -59,9 +60,11 @@ export async function GET(request: NextRequest) {
         const scanRows = await db
             .select()
             .from(scans)
-            .where(eq(scans.teamId, team.id))
+            .where(and(eq(scans.teamId, team.id), eq(scans.eventId, event.id), eq(scans.organizationId, event.organizationId)))
             .orderBy(asc(scans.scannedAt));
 
+        const pauses = await db.select().from(eventPauses).where(eq(eventPauses.eventId, event.id));
+        const finished = !!team.huntFinishedAt || (clueRows.length > 0 && team.currentStep >= clueRows.length);
         const teamData = {
             id: team.id,
             organization_id: team.organizationId,
@@ -116,7 +119,7 @@ export async function GET(request: NextRequest) {
                 event_id: c.eventId,
                 step_number: c.stepNumber,
                 clue_text: isSolved ? c.clueText : "Locked Checkpoint",
-                hint_text: isSolved ? c.hintText : null,
+                hint_text: isSolved && scanRows.some(scan => scan.clueId === c.id && scan.hintWasUsed) ? c.hintText : null,
                 location_name: null, // Strictly null for players (Item 8)
                 admin_notes: null,   // Strictly null for players
                 created_at: c.createdAt.toISOString(),
@@ -129,8 +132,8 @@ export async function GET(request: NextRequest) {
             event_id: s.eventId,
             team_id: s.teamId,
             clue_id: s.clueId,
-            qr_code_id: s.qrCodeId,
-            scanned_by: s.scannedBy,
+            qr_code_id: isAdmin ? s.qrCodeId : null,
+            scanned_by: isAdmin ? s.scannedBy : null,
             hint_was_used: s.hintWasUsed,
             points_awarded: s.pointsAwarded,
             scanned_at: s.scannedAt.toISOString(),
@@ -139,11 +142,13 @@ export async function GET(request: NextRequest) {
 
         return NextResponse.json({
             success: true,
+            ...gameClock(event, pauses, new Date(), finished),
+            totalClues: clueRows.length,
             team: teamData,
             event: eventData,
             clues: safeClueData,
             scans: scansData,
-        });
+        }, { headers: { "Cache-Control": "private, no-store" } });
     } catch (error) {
         console.error("Progress fetch error:", error);
         return NextResponse.json(

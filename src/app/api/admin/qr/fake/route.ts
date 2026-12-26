@@ -1,4 +1,5 @@
 import { asc, and, eq } from "drizzle-orm";
+import { decoyDestination } from "@/lib/auth/redirects";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { events, qrCodes } from "@/db/schema";
@@ -10,7 +11,7 @@ const apiQr = (q: typeof qrCodes.$inferSelect) => ({
   clue_id: q.clueId,
   qr_token: q.qrToken,
   is_fake: q.isFake,
-  redirect_url: q.redirectUrl,
+  redirect_url: decoyDestination(q.redirectUrl, process.env.DECOY_HTTPS_HOSTS ?? ""),
   fake_label: q.fakeLabel,
   created_at: q.createdAt.toISOString(),
 });
@@ -60,8 +61,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const destination = decoyDestination(redirect_url, process.env.DECOY_HTTPS_HOSTS ?? "");
+    if (!destination) return NextResponse.json({ success: false, message: "Invalid redirect destination" }, { status: 400 });
     const qrToken = `FAKE_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const [row] = await db.insert(qrCodes).values({ eventId: event_id, qrToken, isFake: true, fakeLabel: label, redirectUrl: redirect_url }).returning();
+    const [row] = await db.insert(qrCodes).values({ eventId: event_id, qrToken, isFake: true, fakeLabel: label, redirectUrl: destination }).returning();
     return NextResponse.json({ success: true, data: apiQr(row) });
   } catch (error) {
     console.error("Create fake QR error:", error);

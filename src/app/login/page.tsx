@@ -2,6 +2,7 @@
 
 import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { safeReturn } from "@/lib/auth/redirects";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,8 @@ import { useAuth } from "@/contexts/AuthContext";
 function LoginForm() {
     const router = useRouter();
     const searchParams = useSearchParams();
-    const { login, isAuthenticated, isLoading: authLoading } = useAuth();
+    const destination = safeReturn(searchParams.get("redirect"));
+    const { refreshTeam, isAuthenticated, isLoading: authLoading } = useAuth();
     const [username, setUsername] = useState("");
     const [password, setPassword] = useState("");
     const [error, setError] = useState("");
@@ -23,9 +25,9 @@ function LoginForm() {
     // Redirect if already authenticated
     useEffect(() => {
         if (!authLoading && isAuthenticated) {
-            router.push("/hunt");
+            router.replace(destination);
         }
-    }, [authLoading, isAuthenticated, router]);
+    }, [authLoading, isAuthenticated, router, destination]);
 
     // Check for registration success message
     useEffect(() => {
@@ -51,8 +53,8 @@ function LoginForm() {
 
             if (data.success) {
                 // Use auth context to login
-                login(data.player, data.team);
-                router.push("/hunt");
+                if (!await refreshTeam()) throw new Error();
+                router.replace(destination);
             } else {
                 setError(data.message || "Invalid credentials");
             }
@@ -83,7 +85,7 @@ function LoginForm() {
                     </svg>
                 </div>
                 <CardTitle className="text-2xl font-bold text-white">
-                    Techscapades 4.0
+                    HuntBase Login
                 </CardTitle>
                 <CardDescription className="text-gray-400">
                     Enter your credentials to begin the adventure
@@ -150,7 +152,7 @@ function LoginForm() {
 
                 <div className="mt-6 flex flex-col items-center gap-2">
                     <Link
-                        href="/register"
+                        href={"/register?redirect=" + encodeURIComponent(destination)}
                         className="text-sm text-white hover:underline font-medium"
                     >
                         New player? Register here →

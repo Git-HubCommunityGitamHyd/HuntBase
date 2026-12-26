@@ -27,14 +27,14 @@ export function generateOtp(): string {
   return randomInt(0, 1_000_000).toString().padStart(6, "0");
 }
 
-function secret(): string {
+export function otpSecret(): string {
   const s = process.env.OTP_SECRET;
-  if (!s || s.length < 32) throw new Error("OTP_SECRET must be set (32+ characters)");
+  if (!s || s.trim() !== s || s.length < 32 || s === process.env.SESSION_SECRET) throw new Error("OTP_SECRET must be set (32+ characters)");
   return s;
 }
 
 export function hashOtp(otp: string, memberId: string, email: string): string {
-  return createHmac("sha256", secret()).update(`${memberId}:${email}:${otp}`).digest("hex");
+  return createHmac("sha256", otpSecret()).update(`${memberId}:${email}:${otp}`).digest("hex");
 }
 
 export function otpMatches(
@@ -46,4 +46,18 @@ export function otpMatches(
   const a = Buffer.from(hashOtp(otp, memberId, email));
   const b = Buffer.from(storedHash);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Newest first, within the last hour. Delivery failures have a separate budget.
+export function resendDelay(history: { createdAt: Date; failed: boolean }[], now: number) {
+  let until = now;
+  for (const failed of [true, false]) {
+    const rows = history.filter(row => row.failed === failed);
+    if (!rows.length) continue;
+    until = Math.max(until, rows[0].createdAt.getTime() + (failed ? 10 : OTP_RESEND_COOLDOWN_SECONDS) * 1000);
+    if (rows.length >= OTP_MAX_SENDS_PER_HOUR) {
+      until = Math.max(until, rows[OTP_MAX_SENDS_PER_HOUR - 1].createdAt.getTime() + 3600000);
+    }
+  }
+  return Math.ceil((until - now) / 1000);
 }

@@ -32,10 +32,15 @@ const allMinutes = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0
 // Get today's date in YYYY-MM-DD format for min attribute
 const getTodayDate = () => {
     const today = new Date();
-    return today.toISOString().split("T")[0];
+    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 };
 
 export default function EventsPage() {
+    const [organizations, setOrganizations] = useState<{ id: string; name: string }[]>([]);
+    const [organizationId, setOrganizationId] = useState("");
+    const [checkingScope, setCheckingScope] = useState(true);
+    const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+    const [actionId, setActionId] = useState<string | null>(null);
     const [events, setEvents] = useState<Event[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -59,22 +64,31 @@ export default function EventsPage() {
         try {
             const response = await fetch("/api/admin/events");
             const data = await response.json();
+            if (!data.success) setError(data.message || "Unable to load events");
             if (data.success) {
                 setEvents(data.data || []);
             }
-        } catch (err) {
-            console.error("Fetch error:", err);
+        } catch {
+            setError("Unable to load events. Reload to retry.");
         }
         setIsLoading(false);
     };
 
     useEffect(() => {
         fetchEvents();
+        fetch("/api/auth/me").then(r => r.json()).then(result => {
+            if (result.admin?.role !== "super_admin") return;
+            setIsSuperAdmin(true);
+            return fetch("/api/super-admin/organizations").then(r => r.json()).then(orgs => {
+                if (orgs.success) setOrganizations(orgs.data || []);
+                else setError(orgs.message || "Could not load organizations");
+            });
+        }).catch(() => setError("Could not load organizations. Refresh to retry.")).finally(() => setCheckingScope(false));
     }, []);
 
     const parseDateTimeToForm = (dateStr: string) => {
         const date = new Date(dateStr);
-        const dateOnly = date.toISOString().split("T")[0];
+        const dateOnly = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
         const hour = String(date.getHours()).padStart(2, "0");
         const min = String(date.getMinutes()).padStart(2, "0");
         return { date: dateOnly, hour, minute: min };
@@ -101,7 +115,7 @@ export default function EventsPage() {
         const start = new Date(`${startDate}T${startHour}:${startMinute}:00`);
         const end = new Date(start.getTime() + parseInt(durationMinutes) * 60 * 1000);
         return {
-            date: end.toISOString().split("T")[0],
+            date: `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`,
             hour: String(end.getHours()).padStart(2, "0"),
             minute: String(end.getMinutes()).padStart(2, "0"),
         };
@@ -115,14 +129,27 @@ export default function EventsPage() {
         if (isSubmitting) return;
         setIsSubmitting(true);
 
-        const startTime = combineDateTime(formData.start_date, formData.start_hour, formData.start_minute);
-        const endTime = combineDateTime(formData.end_date, formData.end_hour, formData.end_minute);
+        let startTime: string;
+        let endTime: string;
+        try {
+            startTime = combineDateTime(formData.start_date, formData.start_hour, formData.start_minute);
+            endTime = combineDateTime(formData.end_date, formData.end_hour, formData.end_minute);
+        } catch {
+            setError("Enter valid start and end times");
+            setIsSubmitting(false);
+            return;
+        }
+        if (!editingEvent && isSuperAdmin && !organizationId) {
+            setError("Select an organization");
+            setIsSubmitting(false);
+            return;
+        }
 
         // Validate that start date is not in the past (only for new events)
         if (!editingEvent) {
             const today = new Date();
             today.setHours(0, 0, 0, 0);
-            const startDate = new Date(formData.start_date);
+            const startDate = new Date(`${formData.start_date}T00:00:00`);
             if (startDate < today) {
                 setError("Start date cannot be in the past");
                 setIsSubmitting(false);
@@ -164,6 +191,7 @@ export default function EventsPage() {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
+                        organization_id: isSuperAdmin ? organizationId : undefined,
                         name: formData.name,
                         start_time: startTime,
                         end_time: endTime,
@@ -206,11 +234,13 @@ export default function EventsPage() {
             hint_delay_minutes: "5",
         });
         setEditingEvent(null);
+        setOrganizationId("");
         setIsSubmitting(false);
     };
 
     const openEditDialog = (event: Event) => {
         setEditingEvent(event);
+        setOrganizationId(event.organization_id || "");
         const start = parseDateTimeToForm(event.start_time);
         const end = parseDateTimeToForm(event.end_time);
         setFormData({
@@ -222,7 +252,7 @@ export default function EventsPage() {
             end_hour: end.hour,
             end_minute: end.minute,
             hunt_duration_minutes: String(event.hunt_duration_minutes || 60),
-            hint_delay_minutes: String(event.hint_delay_minutes || 5),
+            hint_delay_minutes: String(event.hint_delay_minutes ?? 5),
         });
         setIsDialogOpen(true);
     };
@@ -235,6 +265,8 @@ export default function EventsPage() {
     const startHunt = async (event: Event) => {
         if (!confirm(`Start the hunt for "${event.name}"? All teams will be able to begin playing.`)) return;
 
+        setError("");
+        setActionId(event.id);
         try {
             const response = await fetch("/api/admin/events/start-hunt", {
                 method: "POST",
@@ -253,12 +285,16 @@ export default function EventsPage() {
         } catch (err) {
             console.error("Start hunt error:", err);
             setError("Failed to start hunt");
+        } finally {
+            setActionId(null);
         }
     };
 
     const stopHunt = async (event: Event) => {
         if (!confirm(`Stop the hunt for "${event.name}"? This will end the game for all teams.`)) return;
 
+        setError("");
+        setActionId(event.id);
         try {
             const response = await fetch("/api/admin/events/stop-hunt", {
                 method: "POST",
@@ -277,32 +313,44 @@ export default function EventsPage() {
         } catch (err) {
             console.error("Stop hunt error:", err);
             setError("Failed to stop hunt");
+        } finally {
+            setActionId(null);
         }
     };
 
-    const toggleActive = async (event: Event) => {
+    const pauseHunt = async (event: Event, action: "pause" | "resume") => {
+        setError("");
+        setActionId(event.id);
         try {
-            await fetch("/api/admin/events", {
-                method: "PUT",
+            const response = await fetch("/api/admin/events/pause-hunt", {
+                method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: event.id, is_active: !event.is_active }),
+                body: JSON.stringify({ event_id: event.id, action }),
             });
-            fetchEvents();
-        } catch (err) {
-            console.error("Toggle error:", err);
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Failed to change hunt state");
+            await fetchEvents();
+        } catch (error) {
+            setError((error as Error).message);
+        } finally {
+            setActionId(null);
         }
     };
 
     const deleteEvent = async (id: string) => {
-        if (!confirm("Are you sure? This will delete all teams, clues, and scans for this event.")) {
+        if (!confirm("Are you sure? Only an empty draft can be deleted.")) {
             return;
         }
+        setActionId(id);
+        setError("");
         try {
-            await fetch(`/api/admin/events?id=${id}`, { method: "DELETE" });
-            fetchEvents();
+            const response = await fetch(`/api/admin/events?id=${id}`, { method: "DELETE" });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not delete event");
+            await fetchEvents();
         } catch (err) {
-            console.error("Delete error:", err);
-        }
+            setError((err as Error).message);
+        } finally { setActionId(null); }
     };
 
     if (isLoading) {
@@ -315,6 +363,7 @@ export default function EventsPage() {
 
     return (
         <div className="space-y-6">
+            {error && !isDialogOpen && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
             <div className="flex items-center justify-between">
                 <div>
                     <h1 className="text-3xl font-bold text-white">Events</h1>
@@ -329,7 +378,7 @@ export default function EventsPage() {
                     }
                 }}>
                     <DialogTrigger asChild>
-                        <Button className="bg-white hover:bg-gray-200 text-black" onClick={openCreateDialog}>
+                        <Button className="bg-white hover:bg-gray-200 text-black" disabled={checkingScope} onClick={openCreateDialog}>
                             + New Event
                         </Button>
                     </DialogTrigger>
@@ -345,13 +394,21 @@ export default function EventsPage() {
                                     <AlertDescription>{error}</AlertDescription>
                                 </Alert>
                             )}
+                            {!editingEvent && isSuperAdmin && <div className="space-y-2">
+                                <Label>Organization</Label>
+                                <Select value={organizationId} onValueChange={setOrganizationId}>
+                                    <SelectTrigger><SelectValue placeholder="Select an organization" /></SelectTrigger>
+                                    <SelectContent>{organizations.map(org => <SelectItem key={org.id} value={org.id}>{org.name}</SelectItem>)}</SelectContent>
+                                </Select>
+                                {organizations.length === 0 && <p role="status">No organizations available. Create one in the superadmin dashboard.</p>}
+                            </div>}
 
                             <div className="space-y-2">
                                 <Label className="text-gray-300">Event Name</Label>
                                 <Input
                                     value={formData.name}
                                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                                    placeholder="Techscapades 4.0 2024"
+                                    placeholder="HuntBase Campus Hunt 2026"
                                     className="bg-zinc-900 border-white/10 text-white"
                                     required
                                 />
@@ -500,8 +557,8 @@ export default function EventsPage() {
                                     <Label className="text-gray-300">Hunt Duration (min)</Label>
                                     <Input
                                         type="number"
-                                        min="1"
-                                        max="180"
+                                        required min="1"
+                                        max="10080"
                                         value={formData.hunt_duration_minutes}
                                         onChange={(e) => {
                                             const newDuration = e.target.value;
@@ -526,8 +583,8 @@ export default function EventsPage() {
                                     <Label className="text-gray-300">Hint Delay (min)</Label>
                                     <Input
                                         type="number"
-                                        min="1"
-                                        max="30"
+                                        required min="0"
+                                        max={formData.hunt_duration_minutes}
                                         value={formData.hint_delay_minutes}
                                         onChange={(e) => setFormData({ ...formData, hint_delay_minutes: e.target.value })}
                                         className="bg-zinc-900 border-white/10 text-white"
@@ -551,6 +608,7 @@ export default function EventsPage() {
                 </Dialog>
             </div>
 
+            {actionId && <p role="status">Updating event...</p>}
             {success && (
                 <Alert className="bg-green-500/10 border-green-500/50 text-green-400">
                     <AlertDescription>{success}</AlertDescription>
@@ -567,22 +625,19 @@ export default function EventsPage() {
                 ) : (
                     events.map((event) => {
                         const isHuntStarted = !!event.hunt_started_at;
-                        const huntEndTime = isHuntStarted
-                            ? new Date(new Date(event.hunt_started_at!).getTime() + (event.hunt_duration_minutes || 60) * 60 * 1000)
-                            : null;
-                        const isHuntEnded = huntEndTime ? new Date() > huntEndTime : false;
+                        const isHuntEnded = event.hunt_status === "completed";
 
                         return (
                             <Card key={event.id} className="bg-zinc-900/50 border-white/10">
                                 <CardHeader className="flex flex-row items-center justify-between pb-2">
                                     <CardTitle className="text-white flex items-center gap-3 flex-wrap">
                                         {event.name}
-                                        {event.is_active && (
+                                        {event.hunt_status === "active" && (
                                             <Badge className="bg-green-500/20 text-green-400 border-green-500/50">
                                                 Active
                                             </Badge>
                                         )}
-                                        {isHuntStarted && !isHuntEnded && (
+                                        {event.hunt_status === "active" && (
                                             <Badge className="bg-yellow-500/20 text-yellow-400 border-yellow-500/50 animate-pulse">
                                                 🎮 Hunt LIVE
                                             </Badge>
@@ -592,28 +647,24 @@ export default function EventsPage() {
                                                 Hunt Ended
                                             </Badge>
                                         )}
+                                        {event.hunt_status === "paused" && <Badge>Hunt Paused</Badge>}
+                                        {!isHuntStarted && <Badge>Hunt Not Started</Badge>}
                                     </CardTitle>
                                     <div className="flex gap-2 flex-wrap">
                                         <Button
                                             size="sm"
                                             variant="outline"
                                             onClick={() => openEditDialog(event)}
+                                            disabled={isHuntStarted || actionId === event.id}
                                             className="border-slate-600 text-gray-300 hover:bg-slate-700 hover:text-white"
                                         >
                                             Edit
                                         </Button>
                                         <Button
                                             size="sm"
-                                            variant={event.is_active ? "destructive" : "default"}
-                                            onClick={() => toggleActive(event)}
-                                            className={event.is_active ? "" : "bg-green-600 hover:bg-green-700"}
-                                        >
-                                            {event.is_active ? "Deactivate" : "Activate"}
-                                        </Button>
-                                        <Button
-                                            size="sm"
                                             variant="ghost"
                                             onClick={() => deleteEvent(event.id)}
+                                            disabled={isHuntStarted || actionId === event.id}
                                             className="text-red-400 hover:text-red-300 hover:bg-red-500/10"
                                         >
                                             Delete
@@ -636,32 +687,21 @@ export default function EventsPage() {
                                         </div>
                                         <div>
                                             <span className="text-gray-400">Hint Delay:</span>
-                                            <p className="text-white">{event.hint_delay_minutes || 5} minutes</p>
+                                            <p className="text-white">{event.hint_delay_minutes ?? 5} minutes</p>
                                         </div>
                                     </div>
 
                                     {/* Hunt Control */}
-                                    {event.is_active && (
+                                    {event.hunt_status !== "completed" && (
                                         <div className="pt-4 border-t border-white/10">
                                             {!isHuntStarted ? (
                                                 <Button
                                                     onClick={() => startHunt(event)}
+                                                    disabled={actionId === event.id}
                                                     className="w-full md:w-auto bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-semibold py-3 px-6"
                                                 >
                                                     🚀 Start Hunt
                                                 </Button>
-                                            ) : isHuntEnded ? (
-                                                <div className="flex items-center gap-4">
-                                                    <span className="text-gray-400">Hunt has ended</span>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() => startHunt(event)}
-                                                        className="border-slate-600 text-gray-300"
-                                                    >
-                                                        Restart Hunt
-                                                    </Button>
-                                                </div>
                                             ) : (
                                                 <div className="flex items-center gap-4">
                                                     <div className="text-sm">
@@ -671,9 +711,15 @@ export default function EventsPage() {
                                                         </span>
                                                     </div>
                                                     <Button
+                                                        disabled={actionId === event.id}
+                                                        size="sm"
+                                                        onClick={() => pauseHunt(event, event.hunt_status === "paused" ? "resume" : "pause")}
+                                                    >{event.hunt_status === "paused" ? "Resume Hunt" : "Pause Hunt"}</Button>
+                                                    <Button
                                                         size="sm"
                                                         variant="destructive"
                                                         onClick={() => stopHunt(event)}
+                                                        disabled={actionId === event.id}
                                                     >
                                                         ⏹️ Stop Hunt
                                                     </Button>

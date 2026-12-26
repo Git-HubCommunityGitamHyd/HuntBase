@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
             }
 
             // Only allow starting from draft or scheduled status to protect live hunts
-            if (event.huntStatus !== "draft" && event.huntStatus !== "scheduled") {
+            if (event.huntStartedAt || event.huntStatus !== "draft" && event.huntStatus !== "scheduled") {
                 return {
                     status: 400,
                     data: {
@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
                 .select({ id: teams.id, teamName: teams.teamName })
                 .from(teams)
                 .where(eq(teams.eventId, event_id))
-                .orderBy(asc(teams.createdAt));
+                .orderBy(asc(teams.createdAt), asc(teams.id));
 
             // Fetch clues for this event
             const eventClues = await tx
@@ -73,6 +73,11 @@ export async function POST(request: NextRequest) {
                 };
             }
 
+            if (!competingTeams.length || Date.now() < event.startTime.getTime() || Date.now() >= event.endTime.getTime())
+                return {status:409,data:{success:false,message:"Add teams and start within the event window."}};
+            if ((await tx.select().from(scans).where(eq(scans.eventId,event.id)).limit(1)).length ||
+                (await tx.select().from(fakeQrScans).where(eq(fakeQrScans.eventId,event.id)).limit(1)).length)
+                return {status:409,data:{success:false,message:"This hunt already has scan history."}};
             if (competingTeams.length > 0) {
                 const teamIds = competingTeams.map((t) => t.id);
                 const clueIds = eventClues.map((c) => c.id);
@@ -81,14 +86,6 @@ export async function POST(request: NextRequest) {
                 await tx
                     .delete(teamClueOrder)
                     .where(inArray(teamClueOrder.teamId, teamIds));
-
-                await tx
-                    .delete(scans)
-                    .where(inArray(scans.teamId, teamIds));
-
-                await tx
-                    .delete(fakeQrScans)
-                    .where(inArray(fakeQrScans.teamId, teamIds));
 
                 // Generate and insert round-robin clue sequence
                 const clueAssignments = generateRoundRobinClueOrders(teamIds, clueIds);

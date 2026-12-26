@@ -1,7 +1,9 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { clues, events, fakeQrScans, qrCodes, scans, teams } from "@/db/schema";
+import { clues, eventPauses, events, fakeQrScans, qrCodes, scans, teams } from "@/db/schema";
+import { teamClueOrder } from "@/db/schema";
+import { calculateActiveElapsedTimeMs, gameClock } from "@/lib/gameplay/hunt-lifecycle";
 import { requireAdmin } from "@/lib/auth/session";
 
 export async function GET(request: NextRequest) {
@@ -13,7 +15,7 @@ export async function GET(request: NextRequest) {
     if (!eventId) return NextResponse.json({ success: false, message: "event_id is required" }, { status: 400 });
 
     const [event] = await db
-      .select({ id: events.id, organizationId: events.organizationId })
+      .select()
       .from(events)
       .where(eq(events.id, eventId))
       .limit(1);
@@ -29,18 +31,24 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const [teamRows, clueRows, scanRows, fakeRows] = await Promise.all([
-      db.select().from(teams).where(eq(teams.eventId, eventId)).orderBy(desc(teams.score)),
+    const [teamRows, clueRows, scanRows, fakeRows, pauseRows] = await Promise.all([
+      db.select().from(teams).where(and(eq(teams.eventId, eventId), eq(teams.organizationId, event.organizationId))).orderBy(desc(teams.score)),
       db.select().from(clues).where(eq(clues.eventId, eventId)),
-      db.select().from(scans).where(eq(scans.eventId, eventId)).orderBy(desc(scans.scannedAt)),
+      db.select().from(scans).where(and(eq(scans.eventId, eventId), eq(scans.organizationId, event.organizationId))).orderBy(desc(scans.scannedAt)),
       db.select({ scan: fakeQrScans, team: teams, qr: qrCodes })
         .from(fakeQrScans).innerJoin(teams, eq(teams.id, fakeQrScans.teamId))
         .innerJoin(qrCodes, eq(qrCodes.id, fakeQrScans.qrCodeId))
-        .where(eq(fakeQrScans.eventId, eventId)).orderBy(desc(fakeQrScans.scannedAt)).limit(20),
+        .where(and(eq(fakeQrScans.eventId, eventId), eq(teams.eventId, eventId), eq(qrCodes.eventId, eventId), eq(teams.organizationId, event.organizationId), eq(fakeQrScans.organizationId, event.organizationId))).orderBy(desc(fakeQrScans.scannedAt)).limit(20),
+      db.select().from(eventPauses).where(eq(eventPauses.eventId, eventId)),
     ]);
 
+    const current = await db.select({id:teams.id,start:teamClueOrder.clueStartedAt}).from(teams)
+      .innerJoin(teamClueOrder,and(eq(teamClueOrder.teamId,teams.id),eq(teamClueOrder.stepIndex,teams.currentStep)))
+      .where(and(eq(teams.eventId,event.id),eq(teams.organizationId,event.organizationId)));
+    const now = event.huntEndedAt ?? new Date();
+    const elapsed = new Map(current.map(c=>[c.id,c.start ? calculateActiveElapsedTimeMs(c.start,now,pauseRows) : null]));
     const teamData = teamRows.map(t => ({
-      id: t.id,
+      id: t.id, clueMs: elapsed.get(t.id),
       organization_id: t.organizationId,
       event_id: t.eventId,
       team_name: t.teamName,
@@ -88,6 +96,7 @@ export async function GET(request: NextRequest) {
       scans: scanRows,
       fakeScans: fakeScanData,
       totalClues: clueRows.length,
+      clock: gameClock(event, pauseRows, new Date(), false),
     });
   } catch (error) {
     console.error("Monitor data fetch error:", error);

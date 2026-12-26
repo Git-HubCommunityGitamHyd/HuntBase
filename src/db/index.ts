@@ -4,14 +4,15 @@ import * as schema from "./schema";
 
 const globalForDb = globalThis as unknown as { pgPool?: Pool };
 
-if (!process.env.DATABASE_URL) {
+const connectionString = process.env.DATABASE_URL || process.env.DATABASE_URL_DIRECT;
+
+if (!connectionString) {
   throw new Error(
-    "DATABASE_URL is required to connect to PostgreSQL. Configure it in the environment; no localhost fallback is used."
+    "DATABASE_URL or DATABASE_URL_DIRECT is required to connect to PostgreSQL. Configure it in the environment."
   );
 }
 
-const finalConnectionString =
-  connectionString || "postgresql://postgres:postgres@localhost:5432/huntbase";
+const finalConnectionString = connectionString;
 
 const pool =
   globalForDb.pgPool ??

@@ -1,4 +1,4 @@
-import { count, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { events, teamMembers, teams } from "@/db/schema";
@@ -51,6 +51,8 @@ export async function POST(request: NextRequest) {
 
       if (existingUser) return { error: "Username already taken. Please choose another.", status: 400 };
 
+      await tx.select({id: events.id}).from(events).innerJoin(teams, eq(events.id, teams.eventId))
+        .where(eq(teams.id, team_id)).for("share", {of: events});
       const [team] = await tx
         .select({
           id: teams.id,
@@ -59,14 +61,16 @@ export async function POST(request: NextRequest) {
           registrationStatus: teams.registrationStatus,
           eventId: events.id,
           eventIsActive: events.isActive,
+          huntStartedAt: events.huntStartedAt,
         })
         .from(teams)
-        .innerJoin(events, eq(events.id, teams.eventId))
+        .innerJoin(events, and(eq(events.id, teams.eventId), eq(events.organizationId, teams.organizationId)))
         .where(eq(teams.id, team_id))
         .limit(1)
         .for("update", { of: teams });
 
       if (!team) return { error: "Team not found", status: 404 };
+      if (team.huntStartedAt) return { error: "Registration closed when the hunt began", status: 409 };
       if (!team.eventIsActive || team.registrationStatus !== "open") {
         return { error: "Registration is closed for this event", status: 400 };
       }

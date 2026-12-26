@@ -39,6 +39,7 @@ export default function CluesPage() {
     });
     const [error, setError] = useState("");
     const [success, setSuccess] = useState("");
+    const [busy, setBusy] = useState(false);
 
     const fetchClues = useCallback(async () => {
         if (!selectedEvent) return;
@@ -79,6 +80,8 @@ export default function CluesPage() {
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (busy) return;
+        setBusy(true);
         setError("");
 
         try {
@@ -129,6 +132,8 @@ export default function CluesPage() {
         } catch (err) {
             console.error("Submit error:", err);
             setError("An error occurred");
+        } finally {
+            setBusy(false);
         }
     };
 
@@ -136,20 +141,12 @@ export default function CluesPage() {
         if (!confirm("Are you sure you want to delete this clue?")) return;
 
         try {
-            await fetch(`/api/admin/clues?id=${id}`, { method: "DELETE" });
-
-            // Reorder remaining clues
-            const remainingClues = clues.filter((c) => c.id !== id);
-            for (let i = 0; i < remainingClues.length; i++) {
-                await fetch("/api/admin/clues", {
-                    method: "PUT",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ id: remainingClues[i].id, step_number: i + 1 }),
-                });
-            }
-            fetchClues();
+            const response = await fetch(`/api/admin/clues?id=${id}`, { method: "DELETE" });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not delete clue");
+            await fetchClues();
         } catch (err) {
-            console.error("Delete error:", err);
+            setError((err as Error).message);
         }
     };
 
@@ -157,23 +154,25 @@ export default function CluesPage() {
         if (direction === "up" && index === 0) return;
         if (direction === "down" && index === clues.length - 1) return;
 
+        if (busy) return;
+        setBusy(true);
         const swapIndex = direction === "up" ? index - 1 : index + 1;
 
         try {
-            await fetch("/api/admin/clues", {
-                method: "PUT",
+            const ordered = clues.map(clue => clue.id);
+            [ordered[index], ordered[swapIndex]] = [ordered[swapIndex], ordered[index]];
+            const response = await fetch("/api/admin/clues/reorder", {
+                method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: clues[index].id, step_number: swapIndex + 1 }),
+                body: JSON.stringify({ event_id: selectedEvent, clue_ids: ordered, previous_ids: clues.map(c => c.id) }),
             });
-            await fetch("/api/admin/clues", {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: clues[swapIndex].id, step_number: index + 1 }),
-            });
-            fetchClues();
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not reorder clues");
+            await fetchClues();
         } catch (err) {
-            console.error("Move error:", err);
-        }
+            setError((err as Error).message);
+            await fetchClues();
+        } finally { setBusy(false); }
     };
 
     const openEditDialog = (clue: Clue) => {
@@ -197,6 +196,7 @@ export default function CluesPage() {
 
     return (
         <div className="space-y-6">
+            {error && !isDialogOpen && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
             <div className="flex items-center justify-between">
                 <div>
                     <h1 className="text-3xl font-bold text-white">Clues</h1>
@@ -211,7 +211,7 @@ export default function CluesPage() {
                     }
                 }}>
                     <DialogTrigger asChild>
-                        <Button className="bg-white hover:bg-gray-200 text-black" disabled={!selectedEvent}>
+                        <Button className="bg-white hover:bg-gray-200 text-black" disabled={!selectedEvent || busy || !!events.find(e => e.id === selectedEvent)?.hunt_started_at}>
                             + Add Clue
                         </Button>
                     </DialogTrigger>
@@ -270,8 +270,8 @@ export default function CluesPage() {
                                 />
                             </div>
 
-                            <Button type="submit" className="w-full bg-white hover:bg-gray-200 text-black">
-                                {editingClue ? "Update Clue" : "Add Clue"}
+                            <Button type="submit" disabled={busy} className="w-full bg-white hover:bg-gray-200 text-black">
+                                {busy ? "Saving..." : editingClue ? "Update Clue" : "Add Clue"}
                             </Button>
                         </form>
                     </DialogContent>
@@ -321,7 +321,7 @@ export default function CluesPage() {
                                             size="sm"
                                             variant="ghost"
                                             onClick={() => moveClue(index, "up")}
-                                            disabled={index === 0}
+                                            disabled={busy || index === 0 || !!events.find(e => e.id === selectedEvent)?.hunt_started_at}
                                             className="h-6 w-6 p-0 text-gray-400 hover:text-white"
                                         >
                                             ↑
@@ -330,7 +330,7 @@ export default function CluesPage() {
                                             size="sm"
                                             variant="ghost"
                                             onClick={() => moveClue(index, "down")}
-                                            disabled={index === clues.length - 1}
+                                            disabled={busy || index === clues.length - 1 || !!events.find(e => e.id === selectedEvent)?.hunt_started_at}
                                             className="h-6 w-6 p-0 text-gray-400 hover:text-white"
                                         >
                                             ↓
@@ -359,6 +359,7 @@ export default function CluesPage() {
                                             size="sm"
                                             variant="ghost"
                                             onClick={() => openEditDialog(clue)}
+                                            disabled={!!events.find(e => e.id === selectedEvent)?.hunt_started_at}
                                             className="text-gray-400 hover:text-white"
                                         >
                                             Edit
@@ -367,6 +368,7 @@ export default function CluesPage() {
                                             size="sm"
                                             variant="ghost"
                                             onClick={() => deleteClue(clue.id)}
+                                            disabled={!!events.find(e => e.id === selectedEvent)?.hunt_started_at}
                                             className="text-red-400 hover:text-red-300 hover:bg-red-500/10"
                                         >
                                             Delete

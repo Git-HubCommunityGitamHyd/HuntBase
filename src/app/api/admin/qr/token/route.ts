@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { clues, events, qrCodes } from "@/db/schema";
@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const [existing] = await db.select({ qrToken: qrCodes.qrToken }).from(qrCodes).where(eq(qrCodes.clueId, clueId)).limit(1);
+    const [existing] = await db.select({ qrToken: qrCodes.qrToken }).from(qrCodes).where(and(eq(qrCodes.clueId, clueId),eq(qrCodes.eventId,clue.eventId),eq(qrCodes.isFake,false))).limit(1);
     return NextResponse.json({
       success: true,
       token: existing?.qrToken ?? generateQRToken(),

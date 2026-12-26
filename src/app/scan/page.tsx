@@ -1,13 +1,17 @@
 "use client";
 
 import { useEffect, useState, useRef, useCallback, Suspense } from "react";
+import { decoyDestination } from "@/lib/auth/redirects";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import type { Team } from "@/lib/types";
+import Link from "next/link";
+import { useGame } from "@/lib/gameplay/use-game";
 import { useAuth } from "@/contexts/AuthContext";
+import { PlayerBranding } from "@/components/Branding";
 
 function ScanContent() {
     const router = useRouter();
@@ -19,13 +23,18 @@ function ScanContent() {
     const [isProcessing, setIsProcessing] = useState(false);
     const [manualCode, setManualCode] = useState("");
     const [showManualInput, setShowManualInput] = useState(false);
-    const [scanLocked, setScanLocked] = useState(false);
+    const mounted = useRef(true);
+    const locked = useRef(false);
+    const cameraGeneration = useRef(0);
+    const queue = useRef(Promise.resolve());
+    const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const scannerRef = useRef<HTMLDivElement>(null);
     const html5QrCodeRef = useRef<{ isScanning?: boolean; stop: () => Promise<void>; clear: () => void } | null>(null);
     const lastScannedRef = useRef<string>("");
     const autoProcessedRef = useRef<boolean>(false);
 
-    const stopScanner = useCallback(async () => {
+    const cameraStream = useRef<MediaStream | null>(null);
+    const release = useCallback(async () => {
         if (html5QrCodeRef.current) {
             try {
                 const scanner = html5QrCodeRef.current;
@@ -36,13 +45,30 @@ function ScanContent() {
             } catch (error) {
                 console.warn("Scanner cleanup notice:", error);
             } finally {
+                cameraStream.current?.getTracks().forEach(track => track.stop());
+                cameraStream.current = null;
                 html5QrCodeRef.current = null;
             }
         }
     }, []);
 
+    const stopScanner = useCallback(() => {
+        cameraGeneration.current++;
+        queue.current = queue.current.then(release);
+        return queue.current;
+    }, [release]);
+
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+            clearTimeout(timeout.current);
+            void stopScanner();
+        };
+    }, [stopScanner]);
+
     const processQRCode = useCallback(async (rawText: string) => {
-        if (!rawText || isProcessing || scanLocked) return;
+        if (!rawText || locked.current) return;
 
         // Extract clean token
         let token = rawText.trim();
@@ -63,7 +89,7 @@ function ScanContent() {
         lastScannedRef.current = token;
 
         // Lock scanning & halt camera
-        setScanLocked(true);
+        locked.current = true;
         setIsProcessing(true);
         await stopScanner();
         setIsScanning(false);
@@ -81,24 +107,27 @@ function ScanContent() {
         if (!activeTeam) {
             setResult({ success: false, message: "Please log in with your team account first." });
             setIsProcessing(false);
-            setScanLocked(false);
+            locked.current = false;
             return;
         }
 
         try {
             const response = await fetch("/api/scan", {
+                signal: AbortSignal.timeout(15000),
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ token, team_id: activeTeam.id }),
             });
 
             const data = await response.json();
+            if (!mounted.current) return;
 
             // Handle fake QR codes (rickrolls)
             if (data.isFake && data.redirect_url) {
                 setResult({ success: false, message: data.message });
-                setTimeout(() => {
-                    window.location.href = data.redirect_url;
+                timeout.current = setTimeout(() => {
+                    const destination = decoyDestination(data.redirect_url, data.redirect_url.match(/^https:\/\/([a-z0-9.-]+)(?:[/?#]|$)/i)?.[1] ?? "");
+                    if (destination) window.location.assign(destination);
                 }, 1500);
                 return;
             }
@@ -111,30 +140,30 @@ function ScanContent() {
                     score: data.newScore ?? activeTeam.score, 
                     current_step: data.nextStep ?? activeTeam.current_step 
                 };
-                localStorage.setItem("team", JSON.stringify(updatedTeam));
                 setLocalTeam(updatedTeam);
 
-                setTimeout(() => {
+                timeout.current = setTimeout(() => {
                     router.push("/hunt");
                 }, 1800);
             } else {
                 // For non-fatal errors (e.g. wrong clue), allow trying again after delay
-                setTimeout(() => {
-                    setScanLocked(false);
+                timeout.current = setTimeout(() => {
+                    locked.current = false;
                     lastScannedRef.current = "";
                 }, 3000);
             }
         } catch (error) {
+            if (!mounted.current) return;
             console.error("Scan processing error:", error);
             setResult({ success: false, message: "Network error processing QR code. Please check your connection." });
-            setTimeout(() => {
-                setScanLocked(false);
+            timeout.current = setTimeout(() => {
+                locked.current = false;
                 lastScannedRef.current = "";
             }, 3000);
         } finally {
             setIsProcessing(false);
         }
-    }, [isProcessing, scanLocked, stopScanner, localTeam, team, router]);
+    }, [stopScanner, localTeam, team, router]);
 
     // Handle authentication & URL token auto-scan
     useEffect(() => {
@@ -158,59 +187,67 @@ function ScanContent() {
             autoProcessedRef.current = true;
             processQRCode(tokenFromUrl);
         }
-
-        return () => {
-            stopScanner();
-        };
     }, [authLoading, team, router, searchParams, processQRCode, stopScanner]);
 
-    const startScanner = async () => {
-        if (!scannerRef.current) return;
+    const startScanner = () => {
+        if (!scannerRef.current || locked.current) return;
+        const generation = ++cameraGeneration.current;
+        queue.current = queue.current.then(async () => {
+            if (generation !== cameraGeneration.current) return;
 
-        setResult(null);
-        setIsScanning(true);
+            setResult(null);
+            setIsScanning(true);
 
-        try {
-            await stopScanner();
+            try {
+                await release();
 
-            const { Html5Qrcode } = await import("html5-qrcode");
-            const html5QrCode = new Html5Qrcode("qr-reader");
-            html5QrCodeRef.current = html5QrCode;
+                const { Html5Qrcode } = await import("html5-qrcode");
+                if (generation !== cameraGeneration.current) return;
+                const reader = scannerRef.current;
+                const html5QrCode = new Html5Qrcode("qr-reader");
+                html5QrCodeRef.current = html5QrCode;
 
-            const config = {
-                fps: 15,
-                qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-                    const edgeSize = Math.min(viewfinderWidth, viewfinderHeight);
-                    const boxSize = Math.max(200, Math.floor(edgeSize * 0.72));
-                    return { width: boxSize, height: boxSize };
-                },
-                aspectRatio: 1.0,
-            };
+                const config = {
+                    fps: 15,
+                    qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
+                        const edgeSize = Math.min(viewfinderWidth, viewfinderHeight);
+                        const boxSize = Math.floor(edgeSize * 0.72);
+                        return { width: boxSize, height: boxSize };
+                    },
+                    aspectRatio: 1.0,
+                };
 
-            await html5QrCode.start(
-                { facingMode: "environment" },
-                config,
-                (decodedText: string) => {
-                    processQRCode(decodedText);
-                },
-                () => {
-                    // Silent detection frame error
-                }
-            );
-        } catch (error: unknown) {
-            const isNotAllowed = error instanceof Error && error.name === "NotAllowedError";
-            console.error("Camera startup error:", error);
-            const msg = isNotAllowed 
-                ? "Camera permission denied. Please allow camera access in your browser settings." 
-                : "Unable to access back camera. You can enter the code manually below.";
-            setResult({ success: false, message: msg });
-            setIsScanning(false);
-        }
+                await html5QrCode.start(
+                    { facingMode: "environment" },
+                    config,
+                    (decodedText: string) => {
+                        if (generation === cameraGeneration.current) void processQRCode(decodedText);
+                    },
+                    () => {
+                        // Silent detection frame error
+                    }
+                );
+                const stream = reader?.querySelector("video")?.srcObject;
+                if (stream instanceof MediaStream) cameraStream.current = stream;
+                if (generation !== cameraGeneration.current) await release();
+            } catch (error: unknown) {
+                await release();
+                if (generation !== cameraGeneration.current) return;
+                const isNotAllowed = /NotAllowedError|permission denied/i.test(String(error));
+                console.error("Camera startup error:", error);
+                const msg = isNotAllowed
+                    ? "Camera permission denied. Please allow camera access in your browser settings."
+                    : "Unable to access back camera. You can enter the code manually below.";
+                setResult({ success: false, message: msg });
+                setIsScanning(false);
+            }
+        });
     };
 
     return (
-        <div className="min-h-screen bg-black text-white p-4 flex flex-col justify-between">
+        <div className="min-h-screen bg-background text-foreground p-4 flex flex-col justify-between">
             <div className="max-w-md w-full mx-auto space-y-5">
+                <PlayerBranding compact />
                 {/* Header */}
                 <div className="flex items-center justify-between pt-2">
                     <Button
@@ -219,18 +256,18 @@ function ScanContent() {
                             stopScanner();
                             router.push("/hunt");
                         }}
-                        className="text-gray-400 hover:text-white pl-0"
+                        className="text-muted-foreground hover:text-accent-foreground pl-0"
                     >
                         ← Back to Clues
                     </Button>
-                    <span className="text-xs uppercase tracking-wider font-semibold text-emerald-400 bg-emerald-950/60 border border-emerald-800/40 px-2.5 py-1 rounded-full">
+                    <span className="text-xs uppercase tracking-wider font-semibold text-accent bg-card border border-border px-2.5 py-1 rounded-full">
                         {localTeam?.team_name || "HuntBase Scanner"}
                     </span>
                 </div>
 
                 <div className="text-center space-y-1">
-                    <h1 className="text-2xl font-black tracking-tight text-white">Scan Checkpoint</h1>
-                    <p className="text-xs text-gray-400">Scan the QR code at your current target location</p>
+                    <h1 className="text-2xl font-black tracking-tight text-foreground">Scan Checkpoint</h1>
+                    <p className="text-xs text-muted-foreground">Scan the QR code at your current target location</p>
                 </div>
 
                 {/* Status / Alert Display */}
@@ -259,23 +296,23 @@ function ScanContent() {
                 )}
 
                 {/* Scanner Viewport */}
-                <Card className="bg-zinc-950 border-white/10 overflow-hidden relative shadow-2xl rounded-2xl">
+                <Card className="bg-card rounded-lg border-border overflow-hidden relative shadow-2xl">
                     <CardContent className="p-0 relative">
                         <div
                             id="qr-reader"
                             ref={scannerRef}
-                            className="w-full aspect-square bg-zinc-900 flex items-center justify-center overflow-hidden"
+                            className="w-full aspect-square bg-card flex items-center justify-center overflow-hidden"
                         />
 
                         {/* Standby State Graphic when not scanning */}
                         {!isScanning && !isProcessing && (
-                            <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950/90 p-6 text-center space-y-4">
-                                <div className="w-16 h-16 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-3xl">
+                            <div className="absolute inset-0 flex flex-col items-center justify-center bg-card/90 p-6 text-center space-y-4">
+                                <div className="w-16 h-16 rounded-lg bg-card border border-border flex items-center justify-center text-3xl">
                                     📷
                                 </div>
                                 <div className="space-y-1">
-                                    <p className="text-sm font-semibold text-white">Camera Ready</p>
-                                    <p className="text-xs text-gray-400 max-w-xs">
+                                    <p className="text-sm font-semibold text-foreground">Camera Ready</p>
+                                    <p className="text-xs text-muted-foreground max-w-xs">
                                         Tap below to activate your phone camera and scan the location QR.
                                     </p>
                                 </div>
@@ -284,9 +321,9 @@ function ScanContent() {
 
                         {/* Processing Loading Overlay */}
                         {isProcessing && (
-                            <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-6 text-center space-y-3 z-20">
-                                <div className="w-10 h-10 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-                                <p className="text-sm font-bold text-emerald-400">Validating Checkpoint...</p>
+                            <div className="absolute inset-0 flex flex-col items-center justify-center bg-background/80 backdrop-blur-sm p-6 text-center space-y-3 z-20">
+                                <div className="w-10 h-10 border-3 border-primary border-t-transparent rounded-full animate-spin" />
+                                <p className="text-sm font-bold text-accent">Validating Checkpoint...</p>
                             </div>
                         )}
                     </CardContent>
@@ -295,25 +332,26 @@ function ScanContent() {
                 {/* Primary Action Button */}
                 <div className="space-y-3">
                     {result?.success ? (
-                        <div className="text-center py-3 bg-emerald-950/40 border border-emerald-500/30 rounded-xl animate-pulse">
+                        <div className="text-center py-3 bg-emerald-950/40 border border-emerald-500/30 rounded-lg animate-pulse">
                             <p className="text-emerald-400 font-semibold text-sm">Redirecting to next clue...</p>
                         </div>
                     ) : result && !result.success ? (
                         <Button
                             onClick={() => {
+                                clearTimeout(timeout.current);
                                 setResult(null);
-                                setScanLocked(false);
+                                locked.current = false;
                                 lastScannedRef.current = "";
                                 startScanner();
                             }}
-                            className="w-full h-13 text-base bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-lg shadow-emerald-900/30"
+                            className="w-full h-13 text-base font-bold rounded-lg shadow-lg"
                         >
                             🔄 Try Scanning Again
                         </Button>
                     ) : !isScanning ? (
                         <Button
                             onClick={startScanner}
-                            className="w-full h-13 text-base bg-white hover:bg-gray-100 text-black font-bold rounded-xl shadow-lg transition-transform active:scale-[0.98]"
+                            className="w-full h-13 text-base font-bold rounded-lg shadow-lg transition-transform active:scale-[0.98]"
                         >
                             Start Camera Scanner
                         </Button>
@@ -323,8 +361,8 @@ function ScanContent() {
                                 await stopScanner();
                                 setIsScanning(false);
                             }}
-                            variant="outline"
-                            className="w-full h-13 text-base border-white/20 text-gray-300 hover:bg-white/10 rounded-xl"
+                            variant="secondary"
+                            className="w-full h-13 text-base rounded-lg"
                         >
                             Pause Camera
                         </Button>
@@ -332,18 +370,18 @@ function ScanContent() {
                 </div>
 
                 {/* Manual Code Input Option */}
-                <div className="pt-2 border-t border-white/10">
+                <div className="pt-2 border-t border-border">
                     <Button
                         variant="ghost"
                         onClick={() => setShowManualInput(!showManualInput)}
-                        className="w-full text-gray-400 text-xs hover:text-white"
+                        className="w-full text-muted-foreground text-xs hover:text-accent-foreground"
                     >
                         {showManualInput ? "▲ Hide manual entry" : "▼ Can't scan? Enter code manually"}
                     </Button>
 
                     {showManualInput && (
-                        <div className="mt-3 space-y-2 p-3 bg-zinc-900/80 border border-white/10 rounded-xl">
-                            <p className="text-xs text-gray-400 font-medium">
+                        <div className="mt-3 space-y-2 p-3 bg-card/80 border border-border rounded-lg">
+                            <p className="text-xs text-muted-foreground font-medium">
                                 If the physical QR is damaged, enter the token text printed below the QR code:
                             </p>
                             <div className="flex gap-2">
@@ -351,7 +389,7 @@ function ScanContent() {
                                     value={manualCode}
                                     onChange={(e) => setManualCode(e.target.value)}
                                     placeholder="e.g. QR_ABC12345678"
-                                    className="bg-black border-white/20 text-white font-mono text-sm uppercase"
+                                    className="bg-background dark:bg-background border-border text-foreground font-mono text-sm uppercase"
                                 />
                                 <Button
                                     onClick={() => {
@@ -360,8 +398,8 @@ function ScanContent() {
                                             setManualCode("");
                                         }
                                     }}
-                                    disabled={!manualCode.trim() || isProcessing}
-                                    className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                                    disabled={!manualCode.trim() || isProcessing || !!result?.success}
+                                    className="rounded-lg font-bold"
                                 >
                                     Verify
                                 </Button>
@@ -372,7 +410,7 @@ function ScanContent() {
             </div>
 
             {/* Footer status */}
-            <div className="text-center py-3 text-[11px] text-gray-500">
+            <div className="text-center py-3 text-[11px] text-muted-foreground">
                 HuntBase Engine • Secure Scavenger Hunt System
             </div>
         </div>
@@ -380,8 +418,21 @@ function ScanContent() {
 }
 
 export default function ScanPage() {
+    const { data, error, retry } = useGame(true);
+    if (error) return <Button onClick={retry}>Scanner unavailable. Retry</Button>;
+    if (!data) return <p role="status">Checking hunt…</p>;
+    if (data.state !== "active" || data.team.is_disqualified) {
+        return <main className="p-6 space-y-4">
+            <PlayerBranding />
+            <p role="status">{data.team.is_disqualified ? "Team disqualified" : {
+                active: "Hunt active", waiting: "Waiting for the hunt to start", paused: "Hunt paused", completed: "Hunt complete",
+                stopped: "Hunt stopped", unassigned: "Waiting for clues",
+            }[data.state]}</p>
+            <Link href="/hunt">Return to hunt</Link>
+        </main>;
+    }
     return (
-        <Suspense fallback={<div className="min-h-screen bg-black text-white p-6 flex items-center justify-center">Loading scanner...</div>}>
+        <Suspense fallback={<div className="min-h-screen bg-background text-foreground p-6 flex items-center justify-center">Loading scanner...</div>}>
             <ScanContent />
         </Suspense>
     );

@@ -96,11 +96,12 @@ export interface Team {
   // New fields
   min_players?: number;
   max_players?: number;
-  registration_status?: 'open' | 'full' | 'closed';
+  registration_status?: 'pending' | 'open' | 'full' | 'closed';
   hunt_finished_at?: string | null;
 }
 
 export interface TeamMember {
+  is_verified?: boolean;
   id: string;
   team_id: string;
   player_name: string;
@@ -118,6 +119,7 @@ export interface Clue {
   admin_notes: string | null;
   created_at: string;
   // New field
+  has_hint?: boolean;
   hint_text?: string | null;
 }
 
@@ -151,10 +153,11 @@ export interface Scan {
   event_id?: string;
   team_id: string;
   clue_id: string;
-  qr_code_id: string;
+  qr_code_id: string | null;
   scanned_at: string;
   // New fields
   scanned_by?: string | null; // team_member id
+  points_awarded?: number;
   hint_was_used?: boolean;
 }
 
@@ -211,74 +214,4 @@ export interface TeamWithProgress extends Team {
 export interface GenerateTeamsRequest {
   event_id: string;
   count: number;
-  prefix?: string;
 }
-
-export interface GeneratedTeamCredential {
-  team_name: string;
-  username: string;
-  password: string;
-}
-
-// Legacy table contracts; application queries use the Drizzle schema.
-export type Database = {
-  public: {
-    Tables: {
-      organizations: {
-        Row: Organization;
-        Insert: Omit<Organization, 'id' | 'created_at' | 'updated_at'>;
-        Update: Partial<Omit<Organization, 'id' | 'created_at' | 'updated_at'>>;
-      };
-      host_users: {
-        Row: HostUser;
-        Insert: Omit<HostUser, 'id' | 'created_at' | 'updated_at'>;
-        Update: Partial<Omit<HostUser, 'id' | 'created_at' | 'updated_at'>>;
-      };
-      theme_configs: {
-        Row: ThemeConfig;
-        Insert: Omit<ThemeConfig, 'id' | 'created_at' | 'updated_at'>;
-        Update: Partial<Omit<ThemeConfig, 'id' | 'created_at' | 'updated_at'>>;
-      };
-      password_reset_tokens: {
-        Row: PasswordResetToken;
-        Insert: Omit<PasswordResetToken, 'id' | 'created_at'>;
-        Update: Partial<Omit<PasswordResetToken, 'id' | 'created_at'>>;
-      };
-      events: {
-        Row: Event;
-        Insert: Omit<Event, 'id' | 'created_at'>;
-        Update: Partial<Omit<Event, 'id' | 'created_at'>>;
-      };
-      teams: {
-        Row: Team;
-        Insert: Omit<Team, 'id' | 'created_at'>;
-        Update: Partial<Omit<Team, 'id' | 'created_at'>>;
-      };
-      clues: {
-        Row: Clue;
-        Insert: Omit<Clue, 'id' | 'created_at'>;
-        Update: Partial<Omit<Clue, 'id' | 'created_at'>>;
-      };
-      qr_codes: {
-        Row: QRCode;
-        Insert: Omit<QRCode, 'id' | 'created_at'>;
-        Update: Partial<Omit<QRCode, 'id' | 'created_at'>>;
-      };
-      team_clue_order: {
-        Row: TeamClueOrder;
-        Insert: Omit<TeamClueOrder, 'id'>;
-        Update: Partial<Omit<TeamClueOrder, 'id'>>;
-      };
-      scans: {
-        Row: Scan;
-        Insert: Omit<Scan, 'id' | 'scanned_at'>;
-        Update: Partial<Omit<Scan, 'id' | 'scanned_at'>>;
-      };
-      fake_qr_scans: {
-        Row: FakeQRScan;
-        Insert: Omit<FakeQRScan, 'id' | 'scanned_at'>;
-        Update: Partial<Omit<FakeQRScan, 'id' | 'scanned_at'>>;
-      };
-    };
-  };
-};

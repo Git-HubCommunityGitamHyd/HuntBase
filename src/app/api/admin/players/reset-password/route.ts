@@ -1,8 +1,9 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { teamMembers } from "@/db/schema";
+import { teamMembers, teams, sessions, emailVerifications } from "@/db/schema";
 import { hashPassword } from "@/lib/auth/password";
+import { requireAdmin } from "@/lib/auth/session";
 
 export async function POST(request: NextRequest) {
   try {
@@ -19,37 +20,39 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, message: "Password must be at least 4 characters" }, { status: 400 });
     }
 
-    const [player] = await db
-      .select({
-        id: teamMembers.id,
-        playerName: teamMembers.playerName,
-        username: teamMembers.username,
-        organizationId: teams.organizationId,
-      })
-      .from(teamMembers)
-      .innerJoin(teams, eq(teams.id, teamMembers.teamId))
-      .where(eq(teamMembers.id, player_id))
-      .limit(1);
-
-    if (!player) {
-      return NextResponse.json({ success: false, message: "Player not found" }, { status: 404 });
-    }
-
-    // High-priority Issue 5: Organization isolation
-    if (auth.role !== "super_admin" && player.organizationId !== auth.organizationId) {
-      return NextResponse.json(
-        { success: false, message: "Forbidden: You cannot reset passwords for players from another organization" },
-        { status: 403 }
-      );
-    }
-
-    // High-priority Issue 9: Use scrypt hashing helper consistently with authentication
     const scryptHash = await hashPassword(new_password);
-    await db.update(teamMembers).set({ passwordHash: scryptHash }).where(eq(teamMembers.id, player_id));
+    return await db.transaction(async tx => {
+      const [player] = await tx
+        .select({
+          id: teamMembers.id,
+          playerName: teamMembers.playerName,
+          username: teamMembers.username,
+          organizationId: teams.organizationId,
+        })
+        .from(teamMembers)
+        .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+        .where(eq(teamMembers.id, player_id))
+        .limit(1).for("update");
 
-    return NextResponse.json({ success: true, message: `Password reset for ${player.playerName} (@${player.username})` });
-  } catch (error) {
-    console.error("Reset password error:", error);
+      if (!player) {
+        return NextResponse.json({ success: false, message: "Player not found" }, { status: 404 });
+      }
+
+      // High-priority Issue 5: Organization isolation
+      if (auth.role !== "super_admin" && player.organizationId !== auth.organizationId) {
+        return NextResponse.json(
+          { success: false, message: "Forbidden: You cannot reset passwords for players from another organization" },
+          { status: 403 }
+        );
+      }
+
+      await tx.update(teamMembers).set({ passwordHash: scryptHash }).where(eq(teamMembers.id, player_id));
+
+      await tx.delete(sessions).where(eq(sessions.teamMemberId, player_id));
+      await tx.update(emailVerifications).set({ consumedAt: new Date() }).where(and(eq(emailVerifications.teamMemberId, player_id), isNull(emailVerifications.consumedAt)));
+      return NextResponse.json({ success: true, message: `Password reset for ${player.playerName} (@${player.username})` });
+    });
+  } catch {
     return NextResponse.json({ success: false, message: "Failed to reset password" }, { status: 500 });
   }
 }

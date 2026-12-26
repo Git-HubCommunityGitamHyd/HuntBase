@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, count, desc, eq, gte, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { emailVerifications, teamMembers } from "@/db/schema";
-import { requirePlayer } from "@/lib/auth/session";
+import { getSession, requirePlayer } from "@/lib/auth/session";
 import {
-  OTP_MAX_SENDS_PER_HOUR,
+  resendDelay,
   OTP_RESEND_COOLDOWN_SECONDS,
   OTP_TTL_SECONDS,
   allowedDomain,
@@ -26,93 +26,59 @@ export async function POST(request: NextRequest) {
     const email = normalizeGitamEmail(body?.email);
     if (!email) return fail(400, `Enter your @${allowedDomain()} email address`);
 
-    const [member] = await db
-      .select({ isVerified: teamMembers.isVerified })
-      .from(teamMembers)
-      .where(eq(teamMembers.id, auth.id))
-      .limit(1);
-    if (!member) return fail(401, "Unauthorized");
-    if (member.isVerified) return fail(400, "Your account is already verified");
+    return await db.transaction(async tx => {
+      // Serialize the cooldown, delivery and replacement with confirmation.
+      // The provider call has a bounded timeout. A failed resend preserves the old code.
+      const [member] = await tx.select({ verified: teamMembers.isVerified }).from(teamMembers)
+        .where(eq(teamMembers.id, auth.id)).for("update");
+      if (!member || !(await getSession(request, "player", tx))) return fail(401, "Unauthorized");
+      if (member.verified) return fail(400, "Your account is already verified");
 
-    const [taken] = await db
-      .select({ id: teamMembers.id })
-      .from(teamMembers)
-      .where(
-        and(
-          eq(sql`lower(${teamMembers.gitamEmail})`, email),
-          eq(teamMembers.isVerified, true),
-          ne(teamMembers.id, auth.id)
-        )
-      )
-      .limit(1);
-    if (taken) return fail(400, "This email is already linked to another account");
+      const [taken] = await tx.select({ id: teamMembers.id }).from(teamMembers).where(and(
+        eq(sql`lower(${teamMembers.gitamEmail})`, email),
+        eq(teamMembers.isVerified, true), ne(teamMembers.id, auth.id)
+      )).limit(1);
+      if (taken) return fail(400, "This email is already linked to another account");
 
-    // Rate limits: cooldown between sends, and a cap per hour.
-    const [latest] = await db
-      .select({ createdAt: emailVerifications.createdAt })
-      .from(emailVerifications)
-      .where(eq(emailVerifications.teamMemberId, auth.id))
-      .orderBy(desc(emailVerifications.createdAt))
-      .limit(1);
-    if (latest) {
-      const elapsed = (Date.now() - latest.createdAt.getTime()) / 1000;
-      if (elapsed < OTP_RESEND_COOLDOWN_SECONDS) {
-        return fail(429, "Please wait before requesting another code", {
-          retry_after_seconds: Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - elapsed),
+      const now = Date.now();
+      const history = await tx.select({
+        createdAt: emailVerifications.createdAt,
+        failed: sql<boolean>`${emailVerifications.otpHash} = 'delivery-failed'`,
+      }).from(emailVerifications).where(and(
+        eq(emailVerifications.teamMemberId, auth.id),
+        gte(emailVerifications.createdAt, new Date(now - 3600000))
+      )).orderBy(desc(emailVerifications.createdAt));
+      const retry = resendDelay(history, now);
+      if (retry > 0) return fail(429, "Please wait before requesting another code", { retry_after_seconds: retry });
+
+      const otp = generateOtp();
+      const otpHash = hashOtp(otp, auth.id, email);
+      try {
+        await sendOtpEmail(email, otp);
+      } catch {
+        // An already expired, consumed receipt counts only toward failure throttling.
+        // The marker cannot equal a SHA-256 hex digest. Never store the failed code.
+        const at = new Date();
+        await tx.insert(emailVerifications).values({
+          teamMemberId: auth.id, email, otpHash: "delivery-failed",
+          createdAt: at, consumedAt: at, expiresAt: at,
         });
+        return fail(502, "Email delivery failed. Please try again shortly.", { retry_after_seconds: 10 });
       }
-    }
-    const [{ n }] = await db
-      .select({ n: count() })
-      .from(emailVerifications)
-      .where(
-        and(
-          eq(emailVerifications.teamMemberId, auth.id),
-          gte(emailVerifications.createdAt, new Date(Date.now() - 60 * 60 * 1000))
-        )
-      );
-    if (n >= OTP_MAX_SENDS_PER_HOUR) {
-      return fail(429, "Too many codes requested. Try again later.");
-    }
-
-    const otp = generateOtp();
-    await db.transaction(async (tx) => {
-      // Cancel any earlier unused code, then store the new one.
-      await tx
-        .update(emailVerifications)
-        .set({ consumedAt: new Date() })
-        .where(
-          and(eq(emailVerifications.teamMemberId, auth.id), isNull(emailVerifications.consumedAt))
-        );
+      const at = new Date();
+      await tx.update(emailVerifications).set({ consumedAt: at }).where(and(
+        eq(emailVerifications.teamMemberId, auth.id), isNull(emailVerifications.consumedAt)
+      ));
       await tx.insert(emailVerifications).values({
-        teamMemberId: auth.id,
-        email,
-        otpHash: hashOtp(otp, auth.id, email),
-        expiresAt: new Date(Date.now() + OTP_TTL_SECONDS * 1000),
+        teamMemberId: auth.id, email, otpHash, createdAt: at,
+        expiresAt: new Date(at.getTime() + OTP_TTL_SECONDS * 1000),
+      });
+      return NextResponse.json({
+        success: true, message: "Verification code sent",
+        expires_in_seconds: OTP_TTL_SECONDS, resend_after_seconds: OTP_RESEND_COOLDOWN_SECONDS,
       });
     });
-
-    try {
-      await sendOtpEmail(email, otp);
-    } catch (err) {
-      console.error("Verification email failed:", err);
-      await db
-        .update(emailVerifications)
-        .set({ consumedAt: new Date() })
-        .where(
-          and(eq(emailVerifications.teamMemberId, auth.id), isNull(emailVerifications.consumedAt))
-        );
-      return fail(502, "Could not send the email. Please try again shortly.");
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: "Verification code sent",
-      expires_in_seconds: OTP_TTL_SECONDS,
-      resend_after_seconds: OTP_RESEND_COOLDOWN_SECONDS,
-    });
-  } catch (error) {
-    console.error("Verification send error:", error);
-    return fail(500, "An error occurred");
+  } catch {
+    return fail(500, "Verification is unavailable. Please try again later.");
   }
 }

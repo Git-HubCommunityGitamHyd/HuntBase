@@ -1,0 +1,2 @@
+# Keep the Drizzle ledger hash stable across Windows and Unix checkouts.
+0003_gameplay_reconciliation.sql text eol=lf

@@ -1,7 +1,12 @@
 "use client";
 
+import { themeScope } from "@/lib/player-theme";
+import type { Branding } from "@/lib/branding";
+import { PlayerBranding } from "@/components/Branding";
+import type { Theme } from "@/lib/theme";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { safeReturn } from "@/lib/auth/redirects";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,7 +21,11 @@ import {
     SelectValue,
 } from "@/components/ui/select";
 
+const inputClass = "bg-zinc-900 border-white/10 themed:bg-background themed:border-border themed:rounded-lg text-white themed:text-foreground placeholder:text-gray-500 focus:border-white/30 themed:placeholder:text-muted-foreground themed:focus:border-ring";
+
 interface AvailableTeam {
+    branding: Branding;
+    theme: Theme;
     id: string;
     team_name: string;
     current_members: number;
@@ -40,8 +49,10 @@ export default function RegisterPage() {
     }, []);
 
     const fetchAvailableTeams = async () => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
         try {
-            const response = await fetch("/api/teams/available");
+            const response = await fetch("/api/teams/available", { signal: controller.signal });
             const data = await response.json();
             if (data.success) {
                 setTeams(data.data || []);
@@ -49,6 +60,7 @@ export default function RegisterPage() {
         } catch (err) {
             console.error("Error fetching teams:", err);
         } finally {
+            clearTimeout(timeoutId);
             setFetchingTeams(false);
         }
     };
@@ -97,7 +109,8 @@ export default function RegisterPage() {
 
             if (data.success) {
                 // Redirect to login with success message
-                router.push("/login?registered=true");
+                const target = safeReturn(new URLSearchParams(location.search).get("redirect"));
+                router.push("/login?registered=true&redirect=" + encodeURIComponent(target));
             } else {
                 setError(data.message || "Registration failed");
             }
@@ -109,15 +122,17 @@ export default function RegisterPage() {
     };
 
     const selectedTeamData = teams.find(t => t.id === selectedTeam);
+    const scope = themeScope(selectedTeamData?.theme);
 
     return (
-        <div className="min-h-screen flex items-center justify-center bg-black p-4">
-            <Card className="w-full max-w-md bg-zinc-950 border-white/10">
+        <div {...scope} className="min-h-screen flex items-center justify-center bg-black p-4 themed:bg-background themed:text-foreground themed:font-player">
+            <Card className="w-full max-w-md bg-zinc-950 border-white/10 themed:bg-card themed:border-border themed:rounded-lg">
                 <CardHeader className="text-center space-y-4">
-                    <div className="mx-auto w-16 h-16 bg-white rounded-2xl flex items-center justify-center">
+                    {selectedTeamData && <PlayerBranding branding={selectedTeamData.branding} />}
+                    <div className="mx-auto w-16 h-16 bg-white rounded-2xl themed:bg-primary themed:rounded-lg flex items-center justify-center">
                         <svg
                             xmlns="http://www.w3.org/2000/svg"
-                            className="h-8 w-8 text-black"
+                            className="h-8 w-8 text-black themed:text-primary-foreground"
                             fill="none"
                             viewBox="0 0 24 24"
                             stroke="currentColor"
@@ -130,11 +145,11 @@ export default function RegisterPage() {
                             />
                         </svg>
                     </div>
-                    <CardTitle className="text-2xl font-bold text-white">
+                    <CardTitle className="text-2xl font-bold text-white themed:text-foreground">
                         Join Your Team
                     </CardTitle>
-                    <CardDescription className="text-gray-400">
-                        Register to participate in Techscapades 4.0
+                    <CardDescription className="text-gray-400 themed:text-muted-foreground">
+                        Create your team and join the hunt.
                     </CardDescription>
                 </CardHeader>
 
@@ -145,8 +160,8 @@ export default function RegisterPage() {
                         </div>
                     ) : teams.length === 0 ? (
                         <div className="text-center py-8">
-                            <p className="text-gray-400 mb-4">No teams available for registration yet.</p>
-                            <p className="text-gray-500 text-sm">Please wait for the organizers to create teams.</p>
+                            <p className="text-gray-400 themed:text-muted-foreground mb-4">No teams available for registration yet.</p>
+                            <p className="text-gray-500 themed:text-muted-foreground text-sm">Please wait for the organizers to create teams.</p>
                         </div>
                     ) : (
                         <form onSubmit={handleSubmit} className="space-y-4">
@@ -157,17 +172,17 @@ export default function RegisterPage() {
                             )}
 
                             <div className="space-y-2">
-                                <Label htmlFor="team" className="text-gray-300">Select Your Team</Label>
+                                <Label htmlFor="team" className="text-gray-300 themed:text-muted-foreground">Select Your Team</Label>
                                 <Select value={selectedTeam} onValueChange={setSelectedTeam}>
-                                    <SelectTrigger className="bg-zinc-900 border-white/10 text-white">
+                                    <SelectTrigger className="bg-zinc-900 border-white/10 themed:bg-background themed:border-border themed:rounded-lg text-white themed:text-foreground">
                                         <SelectValue placeholder="Choose your team" />
                                     </SelectTrigger>
-                                    <SelectContent className="bg-zinc-900 border-white/10">
+                                    <SelectContent {...scope} className="themed:font-player bg-zinc-900 border-white/10 themed:bg-background themed:border-border themed:rounded-lg">
                                         {teams.map((team) => (
                                             <SelectItem
                                                 key={team.id}
                                                 value={team.id}
-                                                className="text-white hover:bg-white/10"
+                                                className="text-white themed:text-foreground hover:bg-white/10"
                                                 disabled={team.current_members >= team.max_players}
                                             >
                                                 {team.team_name} ({team.current_members}/{team.max_players})
@@ -177,14 +192,14 @@ export default function RegisterPage() {
                                     </SelectContent>
                                 </Select>
                                 {selectedTeamData && (
-                                    <p className="text-xs text-gray-500">
+                                    <p className="text-xs text-gray-500 themed:text-muted-foreground">
                                         {selectedTeamData.max_players - selectedTeamData.current_members} spot(s) remaining
                                     </p>
                                 )}
                             </div>
 
                             <div className="space-y-2">
-                                <Label htmlFor="playerName" className="text-gray-300">Your Name</Label>
+                                <Label htmlFor="playerName" className="text-gray-300 themed:text-muted-foreground">Your Name</Label>
                                 <Input
                                     id="playerName"
                                     type="text"
@@ -192,12 +207,12 @@ export default function RegisterPage() {
                                     value={playerName}
                                     onChange={(e) => setPlayerName(e.target.value)}
                                     required
-                                    className="bg-zinc-900 border-white/10 text-white placeholder:text-gray-500 focus:border-white/30"
+                                    className={inputClass}
                                 />
                             </div>
 
                             <div className="space-y-2">
-                                <Label htmlFor="username" className="text-gray-300">Choose a Username</Label>
+                                <Label htmlFor="username" className="text-gray-300 themed:text-muted-foreground">Choose a Username</Label>
                                 <Input
                                     id="username"
                                     type="text"
@@ -205,13 +220,13 @@ export default function RegisterPage() {
                                     value={username}
                                     onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
                                     required
-                                    className="bg-zinc-900 border-white/10 text-white placeholder:text-gray-500 focus:border-white/30"
+                                    className={inputClass}
                                 />
-                                <p className="text-xs text-gray-500">Lowercase letters, numbers, and underscores only</p>
+                                <p className="text-xs text-gray-500 themed:text-muted-foreground">Lowercase letters, numbers, and underscores only</p>
                             </div>
 
                             <div className="space-y-2">
-                                <Label htmlFor="password" className="text-gray-300">Set Password</Label>
+                                <Label htmlFor="password" className="text-gray-300 themed:text-muted-foreground">Set Password</Label>
                                 <Input
                                     id="password"
                                     type="password"
@@ -219,12 +234,12 @@ export default function RegisterPage() {
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
                                     required
-                                    className="bg-zinc-900 border-white/10 text-white placeholder:text-gray-500 focus:border-white/30"
+                                    className={inputClass}
                                 />
                             </div>
 
                             <div className="space-y-2">
-                                <Label htmlFor="confirmPassword" className="text-gray-300">Confirm Password</Label>
+                                <Label htmlFor="confirmPassword" className="text-gray-300 themed:text-muted-foreground">Confirm Password</Label>
                                 <Input
                                     id="confirmPassword"
                                     type="password"
@@ -232,13 +247,13 @@ export default function RegisterPage() {
                                     value={confirmPassword}
                                     onChange={(e) => setConfirmPassword(e.target.value)}
                                     required
-                                    className="bg-zinc-900 border-white/10 text-white placeholder:text-gray-500 focus:border-white/30"
+                                    className={inputClass}
                                 />
                             </div>
 
                             <Button
                                 type="submit"
-                                className="w-full bg-white hover:bg-gray-200 text-black font-semibold py-3"
+                                className="w-full bg-white hover:bg-gray-200 themed:bg-primary themed:hover:bg-primary/90 themed:rounded-lg text-black themed:text-primary-foreground font-semibold py-3"
                                 disabled={isLoading}
                             >
                                 {isLoading ? (
@@ -259,13 +274,13 @@ export default function RegisterPage() {
                     <div className="mt-6 flex flex-col items-center gap-2">
                         <Link
                             href="/login"
-                            className="text-sm text-gray-500 hover:text-white"
+                            className="text-sm text-gray-500 themed:text-muted-foreground hover:text-white themed:hover:text-foreground"
                         >
                             Already registered? Login →
                         </Link>
                         <Link
                             href="/"
-                            className="text-sm text-gray-600 hover:text-white"
+                            className="text-sm text-gray-600 themed:text-muted-foreground hover:text-white themed:hover:text-foreground"
                         >
                             Back to Home
                         </Link>

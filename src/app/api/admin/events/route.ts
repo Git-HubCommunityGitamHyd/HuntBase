@@ -1,7 +1,8 @@
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { events } from "@/db/schema";
+import { events, organizations } from "@/db/schema";
+import { parseEventInput } from "@/lib/admin/event-input";
 import { requireAdmin } from "@/lib/auth/session";
 
 const apiEvent = (e: typeof events.$inferSelect) => ({
@@ -45,23 +46,21 @@ export async function POST(request: NextRequest) {
     if (auth instanceof NextResponse) return auth;
 
     const body = await request.json().catch(() => ({}));
-    const { name, start_time, end_time } = body;
-    if (!name || !start_time || !end_time) {
-      return NextResponse.json({ success: false, message: "Missing required fields" }, { status: 400 });
-    }
-
-    const organizationId = auth.role === "super_admin" && body.organization_id
-      ? body.organization_id
-      : auth.organizationId;
+    const organizationId = auth.role === "super_admin" ? body.organization_id : auth.organizationId;
 
     if (!organizationId) {
       return NextResponse.json({ success: false, message: "An organization is required to create an event" }, { status: 400 });
     }
+    if (auth.role !== "super_admin" && body.organization_id !== undefined && body.organization_id !== organizationId) return NextResponse.json({ success: false, message: "Forbidden organization" }, { status: 403 });
+    const [organization] = await db.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, organizationId)).limit(1);
+    if (!organization) return NextResponse.json({ success: false, message: "Organization not found" }, { status: 404 });
+    let values;
+    try { values = parseEventInput(body); } catch (error) { return NextResponse.json({ success: false, message: (error as Error).message }, { status: 400 }); }
 
     const [existing] = await db
       .select({ id: events.id })
       .from(events)
-      .where(and(eq(events.name, name), eq(events.organizationId, organizationId)))
+      .where(and(eq(events.name, values.name), eq(events.organizationId, organizationId)))
       .limit(1);
 
     if (existing) {
@@ -70,11 +69,7 @@ export async function POST(request: NextRequest) {
 
     const [row] = await db.insert(events).values({
       organizationId,
-      name,
-      startTime: new Date(start_time),
-      endTime: new Date(end_time),
-      huntDurationMinutes: body.hunt_duration_minutes ?? 60,
-      hintDelayMinutes: body.hint_delay_minutes ?? 5,
+      ...values,
     }).returning();
 
     return NextResponse.json({ success: true, data: apiEvent(row) });
@@ -93,35 +88,18 @@ export async function PUT(request: NextRequest) {
     const { id, ...updates } = body;
     if (!id) return NextResponse.json({ success: false, message: "Event ID required" }, { status: 400 });
 
-    const [existing] = await db.select().from(events).where(eq(events.id, id)).limit(1);
-    if (!existing) return NextResponse.json({ success: false, message: "Event not found" }, { status: 404 });
-
-    // Enforce tenant boundary
-    if (auth.role !== "super_admin" && existing.organizationId !== auth.organizationId) {
-      return NextResponse.json({ success: false, message: "Forbidden: You cannot modify events from another organization" }, { status: 403 });
-    }
-
-    const values: Partial<typeof events.$inferInsert> = {};
-    if (updates.name !== undefined) values.name = updates.name;
-    if (updates.start_time !== undefined) values.startTime = new Date(updates.start_time);
-    if (updates.end_time !== undefined) values.endTime = new Date(updates.end_time);
-    if (updates.is_active !== undefined) values.isActive = updates.is_active;
-    if (updates.hunt_status !== undefined) values.huntStatus = updates.hunt_status;
-    if (updates.hunt_started_at !== undefined) values.huntStartedAt = updates.hunt_started_at ? new Date(updates.hunt_started_at) : null;
-    if (updates.hunt_ended_at !== undefined) values.huntEndedAt = updates.hunt_ended_at ? new Date(updates.hunt_ended_at) : null;
-    if (updates.hunt_duration_minutes !== undefined) values.huntDurationMinutes = updates.hunt_duration_minutes;
-    if (updates.hint_delay_minutes !== undefined) values.hintDelayMinutes = updates.hint_delay_minutes;
-    if (updates.default_min_players !== undefined) values.defaultMinPlayers = updates.default_min_players;
-    if (updates.default_max_players !== undefined) values.defaultMaxPlayers = updates.default_max_players;
-
-    await db.transaction(async (tx) => {
-      if (updates.is_active === true) {
-        await tx.update(events).set({ isActive: false }).where(and(eq(events.organizationId, existing.organizationId), ne(events.id, id)));
-      }
+    if (["organization_id", "is_active", "hunt_status", "hunt_started_at", "hunt_ended_at"].some(key => key in updates)) return NextResponse.json({ success: false, message: "Use dedicated lifecycle actions; organization cannot be changed" }, { status: 400 });
+    const result = await db.transaction(async (tx) => {
+      const [existing] = await tx.select().from(events).where(eq(events.id, id)).limit(1).for("update");
+      if (!existing) return { status: 404, message: "Event not found" };
+      if (auth.role !== "super_admin" && existing.organizationId !== auth.organizationId) return { status: 403, message: "Forbidden organization" };
+      if (existing.huntStartedAt || existing.huntStatus === "completed") return { status: 409, message: "Event settings are locked after hunt initialization" };
+      let values;
+      try { values = parseEventInput(updates, existing); } catch (error) { return { status: 400, message: (error as Error).message }; }
       await tx.update(events).set(values).where(eq(events.id, id));
+      return { status: 200, message: "Event updated" };
     });
-
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: result.status === 200, message: result.message }, { status: result.status });
   } catch (error) {
     console.error("Event update error:", error);
     return NextResponse.json({ success: false, message: "Failed to update event" }, { status: 500 });
@@ -144,8 +122,19 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ success: false, message: "Forbidden: You cannot delete events from another organization" }, { status: 403 });
     }
 
-    await db.delete(events).where(eq(events.id, id));
-    return NextResponse.json({ success: true });
+    const result = await db.transaction(async tx => {
+      const [locked] = await tx.select().from(events).where(eq(events.id, id)).limit(1).for("update");
+      if (!locked || locked.huntStartedAt || locked.huntStatus === "completed") return false;
+      const dependencies = await tx.execute(sql`select
+        (select count(*) from teams where event_id = ${id}) +
+        (select count(*) from clues where event_id = ${id}) +
+        (select count(*) from qr_codes where event_id = ${id}) +
+        (select count(*) from event_pauses where event_id = ${id}) as total`);
+      if (Number(dependencies.rows[0]?.total ?? 0) > 0) return false;
+      await tx.delete(events).where(eq(events.id, id));
+      return true;
+    });
+    return NextResponse.json({ success: result, message: result ? undefined : "Event has gameplay history or dependent records and cannot be deleted" }, { status: result ? 200 : 409 });
   } catch (error) {
     console.error("Event delete error:", error);
     return NextResponse.json({ success: false, message: "Failed to delete event" }, { status: 500 });

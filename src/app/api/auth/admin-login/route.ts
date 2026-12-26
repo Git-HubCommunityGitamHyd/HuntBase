@@ -7,9 +7,10 @@ import { verifyPasswordAndUpgrade } from "@/lib/auth/password";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => ({}));
     const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
+
 
     if (!username || !password) {
       return NextResponse.json(
@@ -18,21 +19,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const [hostUser] = await db
-      .select()
-      .from(hostUsers)
+    const [hostUser] = await db.select().from(hostUsers)
       .where(or(eq(sql`lower(${hostUsers.username})`, username), eq(sql`lower(${hostUsers.email})`, username)))
       .limit(1);
-
-    if (!hostUser) {
-      return NextResponse.json(
-        { success: false, message: "Invalid credentials" },
-        { status: 401 }
-      );
-    }
-
-    const passwordCheck = await verifyPasswordAndUpgrade(password, hostUser.passwordHash);
-    if (!passwordCheck.valid) {
+    // Bootstrap credentials belong to the seed script, never to live authentication.
+    const check = hostUser && await verifyPasswordAndUpgrade(password, hostUser.passwordHash);
+    if (!hostUser || !check?.valid) {
       return NextResponse.json(
         { success: false, message: "Invalid credentials" },
         { status: 401 }
@@ -46,19 +38,30 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await db.update(hostUsers).set({
-      lastLoginAt: new Date(),
-      ...(passwordCheck.upgradedHash ? { passwordHash: passwordCheck.upgradedHash } : {}),
-    }).where(eq(hostUsers.id, hostUser.id));
+    try {
+      await db.update(hostUsers).set({
+        lastLoginAt: new Date(),
+        ...(check.upgradedHash ? { passwordHash: check.upgradedHash } : {}),
+      }).where(eq(hostUsers.id, hostUser.id));
+    } catch {
+      console.error("Admin profile update unavailable");
+    }
 
-    const [organization] = hostUser.organizationId
-      ? await db
+    let organization = null;
+    if (hostUser.organizationId) {
+      try {
+        const orgs = await db
           .select({ id: organizations.id, name: organizations.name, slug: organizations.slug, logo_url: organizations.logoUrl })
           .from(organizations)
           .where(eq(organizations.id, hostUser.organizationId))
-          .limit(1)
-      : [];
+          .limit(1);
+        organization = orgs[0] ?? null;
+      } catch {
+        console.error("Admin profile update unavailable");
+      }
+    }
 
+    const sessionToken = await createSession({ hostUserId: hostUser.id });
     const response = NextResponse.json({
       success: true,
       message: "Admin login successful",
@@ -70,14 +73,13 @@ export async function POST(request: NextRequest) {
         full_name: hostUser.fullName,
         role: hostUser.role,
         is_active: hostUser.isActive,
-        organization: organization ?? null,
+        organization,
         is_admin: true,
       },
     });
 
-    return setSessionCookie(response, await createSession({ hostUserId: hostUser.id }));
-  } catch (error) {
-    console.error("Admin login error:", error);
+    return setSessionCookie(response, sessionToken, 'admin');
+  } catch {
     return NextResponse.json(
       { success: false, message: "An error occurred" },
       { status: 500 }

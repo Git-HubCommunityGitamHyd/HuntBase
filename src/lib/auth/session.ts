@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt } from "drizzle-orm";
 import { db } from "@/db";
-import { sessions, hostUsers, teamMembers, teams } from "@/db/schema";
+import { sessions, events, hostUsers, teamMembers, teams } from "@/db/schema";
 import {
   encodeSessionToken,
   verifySessionToken,
@@ -14,7 +14,8 @@ import {
   SessionRole,
 } from "./session-token";
 
-export const SESSION_COOKIE_NAME = "huntbase_session";
+export const sessionCookies = { admin: "huntbase_admin", player: "huntbase_player" } as const;
+type Kind = keyof typeof sessionCookies;
 const SESSION_MAX_AGE = SESSION_MAX_AGE_SECONDS; // 24 hours
 
 export type AdminSession = {
@@ -44,7 +45,8 @@ export function hashToken(token: string): string {
 
 // Creates a cryptographically signed session token and stores its hash in the database
 export async function createSession(
-  owner: { hostUserId: string } | { teamMemberId: string }
+  owner: { hostUserId: string } | { teamMemberId: string },
+  database: Pick<typeof db, 'select' | 'insert'> = db,
 ): Promise<string> {
   const nowSeconds = Math.floor(Date.now() / 1000);
   const expSeconds = nowSeconds + SESSION_MAX_AGE;
@@ -52,7 +54,7 @@ export async function createSession(
   let claims: SessionClaims;
 
   if ("hostUserId" in owner) {
-    const [u] = await db
+    const [u] = await database
       .select()
       .from(hostUsers)
       .where(eq(hostUsers.id, owner.hostUserId))
@@ -73,7 +75,7 @@ export async function createSession(
       exp: expSeconds,
     };
   } else {
-    const [m] = await db
+    const [m] = await database
       .select({
         id: teamMembers.id,
         username: teamMembers.username,
@@ -105,7 +107,7 @@ export async function createSession(
 
   const token = encodeSessionToken(claims);
 
-  await db.insert(sessions).values({
+  await database.insert(sessions).values({
     tokenHash: hashToken(token),
     hostUserId: "hostUserId" in owner ? owner.hostUserId : null,
     teamMemberId: "teamMemberId" in owner ? owner.teamMemberId : null,
@@ -115,26 +117,30 @@ export async function createSession(
   return token;
 }
 
-export async function getSession(request: NextRequest): Promise<SessionUser | null> {
-  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+export async function getSession(request: NextRequest, kind: Kind = 'player', database: Pick<typeof db, 'select'> = db): Promise<SessionUser | null> {
+  const token = request.cookies.get(sessionCookies[kind])?.value;
   if (!token) return null;
 
   // 1. Verify cryptographic signature, expiry, and structure
   const claims = verifySessionToken(token);
-  if (!claims) return null;
+  if (!claims || (claims.role === 'player') !== (kind === 'player')) return null;
 
   // 2. Verify server-side session row in database
-  const [row] = await db
+  const [row] = await database
     .select()
     .from(sessions)
     .where(and(eq(sessions.tokenHash, hashToken(token)), gt(sessions.expiresAt, new Date())))
     .limit(1);
-  if (!row) return null;
+  if (!row || (kind === "admin"
+    ? row.hostUserId !== claims.id || row.teamMemberId
+    : row.teamMemberId !== claims.id || row.hostUserId)) return null;
 
   // 3. Load authoritative database state
   if (row.hostUserId) {
-    const [u] = await db.select().from(hostUsers).where(eq(hostUsers.id, row.hostUserId)).limit(1);
-    if (!u || !u.isActive) return null;
+    const [u] = await database.select().from(hostUsers).where(eq(hostUsers.id, row.hostUserId)).limit(1);
+    if (!u?.isActive || u.role !== claims.role ||
+        (u.role !== "super_admin" && (u.role !== "club_admin" || !u.organizationId)) ||
+        u.organizationId !== claims.organization_id) return null;
     return {
       kind: "admin",
       id: u.id,
@@ -145,7 +151,7 @@ export async function getSession(request: NextRequest): Promise<SessionUser | nu
   }
 
   if (row.teamMemberId) {
-    const [m] = await db
+    const [m] = await database
       .select({
         id: teamMembers.id,
         username: teamMembers.username,
@@ -156,22 +162,28 @@ export async function getSession(request: NextRequest): Promise<SessionUser | nu
       })
       .from(teamMembers)
       .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+      .innerJoin(events, and(eq(events.id, teams.eventId), eq(events.organizationId, teams.organizationId)))
       .where(eq(teamMembers.id, row.teamMemberId))
       .limit(1);
-    if (!m) return null;
+    if (!m?.organizationId || !m.eventId) return null;
     return { kind: "player", ...m };
   }
 
   return null;
 }
 
-export async function destroySession(request: NextRequest): Promise<void> {
-  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (token) await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token)));
+export async function destroySession(request: NextRequest, kind: Kind): Promise<void> {
+  const token = request.cookies.get(sessionCookies[kind])?.value;
+  if (!token) return;
+  const claims = verifySessionToken(token);
+  if (!claims || (claims.role === "player") !== (kind === "player")) return;
+  await db.delete(sessions).where(and(eq(sessions.tokenHash, hashToken(token)),
+    eq(kind === "player" ? sessions.teamMemberId : sessions.hostUserId, claims.id)));
 }
 
-export function setSessionCookie(response: NextResponse, token: string): NextResponse {
-  response.cookies.set(SESSION_COOKIE_NAME, token, {
+export function setSessionCookie(response: NextResponse, token: string, kind: Kind): NextResponse {
+  response.headers.set("Cache-Control", "private, no-store");
+  response.cookies.set(sessionCookies[kind], token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
@@ -181,8 +193,8 @@ export function setSessionCookie(response: NextResponse, token: string): NextRes
   return response;
 }
 
-export function clearSessionCookie(response: NextResponse): NextResponse {
-  response.cookies.delete(SESSION_COOKIE_NAME);
+export function clearSessionCookie(response: NextResponse, kind: Kind): NextResponse {
+  response.cookies.delete(sessionCookies[kind]);
   return response;
 }
 
@@ -192,7 +204,7 @@ const deny = (status: number, message: string) =>
 
 export async function requireAdmin(
   request: NextRequest,
-  resolveSession: SessionResolver = getSession
+  resolveSession: SessionResolver = req => getSession(req, 'admin')
 ): Promise<AdminSession | NextResponse> {
   const s = await resolveSession(request);
   if (!s || s.kind !== "admin") return deny(401, "Unauthorized: admin session required");
@@ -201,7 +213,7 @@ export async function requireAdmin(
 
 export async function requireSuperAdmin(
   request: NextRequest,
-  resolveSession: SessionResolver = getSession
+  resolveSession: SessionResolver = req => getSession(req, 'admin')
 ): Promise<AdminSession | NextResponse> {
   const s = await requireAdmin(request, resolveSession);
   if (s instanceof NextResponse) return s;
@@ -222,7 +234,7 @@ export async function requireVerifiedPlayer(
   const s = await resolveSession(request);
   if (!s || s.kind !== "player") return deny(401, "Unauthorized: player login required");
   if (!s.isVerified) {
-    return deny(403, "Verify your @student.gitam.edu email before scanning");
+    return deny(403, "Verify your institutional email before scanning");
   }
   return s;
 }

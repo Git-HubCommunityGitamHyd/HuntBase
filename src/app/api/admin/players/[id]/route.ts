@@ -1,7 +1,7 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { teamMembers, teams } from "@/db/schema";
+import { events, teamMembers, teams } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth/session";
 
 export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -30,8 +30,19 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
       );
     }
 
-    await db.delete(teamMembers).where(eq(teamMembers.id, id));
-    return NextResponse.json({ success: true, message: "Player deleted successfully" });
+    const result = await db.transaction(async tx => {
+      const [team] = await tx.select().from(teams).where(eq(teams.id, (await tx.select({ teamId: teamMembers.teamId }).from(teamMembers).where(eq(teamMembers.id, id)).limit(1))[0]?.teamId)).limit(1);
+      if (!team) return false;
+      const [event] = await tx.select().from(events).where(eq(events.id, team.eventId)).limit(1).for("update");
+      if (!event || event.huntStartedAt) return false;
+      const [locked] = await tx.select().from(teams).where(eq(teams.id,team.id)).for("update");
+      if (!locked || locked.organizationId !== player.organizationId) return false;
+      const removed = await tx.delete(teamMembers).where(and(eq(teamMembers.id, id),eq(teamMembers.teamId,team.id))).returning({id:teamMembers.id});
+      if (!removed.length) return false;
+      if (locked.registrationStatus === "full") await tx.update(teams).set({registrationStatus:"open"}).where(eq(teams.id,team.id));
+      return true;
+    });
+    return NextResponse.json({ success: result, message: result ? "Player deleted" : "Membership is locked after hunt initialization" }, { status: result ? 200 : 409 });
   } catch (error) {
     console.error("Player delete error:", error);
     return NextResponse.json({ success: false, message: "Failed to delete player" }, { status: 500 });

@@ -125,3 +125,19 @@ export function validateHuntActiveState(
 
     return { allowed: true };
 }
+
+export function gameClock(event: HuntLifecycleEvent, pauses: PauseRecord[], now: Date, finished: boolean) {
+    const elapsed = event.huntStartedAt ? calculateActiveElapsedTimeMs(event.huntStartedAt, now, pauses) : 0;
+    const remainingMs = Math.max(0, event.huntDurationMinutes * 60000 - elapsed);
+    const state = finished ? "completed"
+        : event.huntStatus === "completed" || now > event.endTime || (!event.isActive && event.huntStartedAt) ? "stopped"
+        : !event.huntStartedAt || now < event.startTime || !event.isActive ? "waiting"
+        : event.huntStatus === "paused" ? "paused"
+        : validateHuntActiveState(event, pauses, now).allowed ? "active" : "stopped";
+    return { state, remainingMs, serverNow: now.getTime() };
+}
+
+export function hintDelayMs(text: string | null, minutes: number, start: Date, now: Date, pauses: PauseRecord[]) {
+    if (!text?.trim()) return null;
+    return Math.max(0, minutes * 60000 - calculateActiveElapsedTimeMs(start, now, pauses));
+}

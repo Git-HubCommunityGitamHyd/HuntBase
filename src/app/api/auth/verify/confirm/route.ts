@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { emailVerifications, teamMembers } from "@/db/schema";
-import { requirePlayer } from "@/lib/auth/session";
+import { getSession, requirePlayer } from "@/lib/auth/session";
 import { OTP_MAX_ATTEMPTS, otpMatches } from "@/lib/auth/otp";
 import { isUniqueViolation } from "@/lib/db-errors";
 
@@ -32,6 +32,9 @@ export async function POST(request: NextRequest) {
     // Return results instead of throwing inside the transaction, so a wrong-guess
     // counter is saved instead of being rolled back.
     const outcome: Outcome = await db.transaction(async (tx) => {
+      // Match send/reset lock order so a replacement cannot race confirmation.
+      await tx.select({ id: teamMembers.id }).from(teamMembers).where(eq(teamMembers.id, auth.id)).for("update");
+      if (!(await getSession(request, "player", tx))) return fail(401, "Unauthorized");
       const [row] = await tx
         .select()
         .from(emailVerifications)
@@ -87,7 +90,6 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-    console.error("Verification confirm error:", error);
     return NextResponse.json({ success: false, message: "An error occurred" }, { status: 500 });
   }
 }

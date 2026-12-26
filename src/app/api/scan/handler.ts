@@ -1,4 +1,6 @@
-import { and, count, eq, gte } from "drizzle-orm";
+import { validateHuntActiveState } from "@/lib/gameplay/hunt-lifecycle";
+import { and, count, eq } from "drizzle-orm";
+import { decoyDestination } from "@/lib/auth/redirects";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -32,6 +34,10 @@ export async function handleScan(request: NextRequest, resolveSession?: SessionR
     if (auth instanceof NextResponse) return auth;
 
     const body = await request.json().catch(() => null);
+    if ([body?.team_id, body?.teamId].some(id => id != null && id !== auth.teamId) ||
+        [body?.player_id, body?.playerId].some(id => id != null && id !== auth.id)) {
+      return NextResponse.json({ success: false, message: "Identity mismatch" }, { status: 403 });
+    }
     const token = typeof body?.token === "string" ? body.token.trim() : "";
     if (!token || token.length > 100) {
       return NextResponse.json(
@@ -41,6 +47,9 @@ export async function handleScan(request: NextRequest, resolveSession?: SessionR
     }
 
     const result: Outcome = await db.transaction(async (tx) => {
+      const [event] = await tx.select().from(events).where(and(eq(events.id, auth.eventId), eq(events.organizationId, auth.organizationId))).limit(1).for("share");
+      if (!event) return reply(404, "Event not found");
+
       // Lock this team's row: scans by the same team wait their turn.
       const [team] = await tx
         .select()
@@ -48,39 +57,17 @@ export async function handleScan(request: NextRequest, resolveSession?: SessionR
         .where(eq(teams.id, auth.teamId))
         .limit(1)
         .for("update");
+      if (team && (team.eventId !== auth.eventId || team.organizationId !== auth.organizationId)) return reply(403, "Team changed");
       if (!team) return reply(404, "Team not found");
       if (team.isDisqualified) return reply(403, "Your team has been disqualified");
       if (team.huntFinishedAt) {
         return reply(400, "Your team has already solved all clues and completed the hunt!");
       }
 
-      const [event] = await tx.select().from(events).where(eq(events.id, team.eventId)).limit(1);
-      if (!event) return reply(404, "Event not found");
-
+      const pauses = await tx.select().from(eventPauses).where(eq(eventPauses.eventId, event.id));
       const now = new Date();
-      if (event.huntStatus === "paused") {
-        return reply(403, "The hunt is currently paused by organizers.");
-      }
-      if (!event.isActive || event.huntStatus !== "active" || !event.huntStartedAt) {
-        return reply(403, "The hunt is not currently active");
-      }
-      if (now < event.startTime) return reply(403, "The event hasn't started yet");
-      if (now > event.endTime) return reply(403, "The event has ended");
-
-      // Time spent paused does not count against the hunt.
-      const pauses = await tx
-        .select({ pausedAt: eventPauses.pausedAt, resumedAt: eventPauses.resumedAt })
-        .from(eventPauses)
-        .where(
-          and(eq(eventPauses.eventId, event.id), gte(eventPauses.pausedAt, event.huntStartedAt))
-        );
-      const pausedMs = pauses.reduce(
-        (sum, p) => sum + ((p.resumedAt ?? now).getTime() - p.pausedAt.getTime()),
-        0
-      );
-      const deadline =
-        event.huntStartedAt.getTime() + event.huntDurationMinutes * 60_000 + pausedMs;
-      if (now.getTime() > deadline) return reply(403, "Time's up! The hunt has ended.");
+      const validation = validateHuntActiveState(event, pauses, now);
+      if (!validation.allowed) return reply(validation.status, validation.message);
 
       const [qr] = await tx
         .select()
@@ -103,7 +90,7 @@ export async function handleScan(request: NextRequest, resolveSession?: SessionR
             success: false,
             isFake: true,
             message: "Decoy checkpoint! You scanned a decoy QR code!",
-            redirect_url: qr.redirectUrl,
+            redirect_url: decoyDestination(qr.redirectUrl, process.env.DECOY_HTTPS_HOSTS ?? ""),
             fake_label: qr.fakeLabel,
           },
         };
@@ -118,6 +105,10 @@ export async function handleScan(request: NextRequest, resolveSession?: SessionR
         return reply(400, "All clues have already been completed for your team!");
       }
       if (qr.clueId !== expected.clueId) return reply(400, NOT_YOUR_CHECKPOINT);
+
+      const [checkpoint] = await tx.select({ id: clues.id }).from(clues)
+        .where(and(eq(clues.id, qr.clueId!), eq(clues.eventId, team.eventId)));
+      if (!checkpoint) return reply(400, NOT_YOUR_CHECKPOINT);
 
       const [{ totalClues }] = await tx
         .select({ totalClues: count() })

@@ -43,6 +43,10 @@ export default function TeamsPage() {
     const [error, setError] = useState("");
     const [success, setSuccess] = useState("");
 
+    const [batchSize, setBatchSize] = useState("2");
+    const [generating, setGenerating] = useState(false);
+    const initialized = !!events.find(event => event.id === selectedEvent)?.hunt_started_at;
+
     // Create team form
     const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
     const [newTeamName, setNewTeamName] = useState("");
@@ -60,6 +64,7 @@ export default function TeamsPage() {
     const [resetPlayer, setResetPlayer] = useState<TeamMember | null>(null);
     const [newPassword, setNewPassword] = useState("");
     const [resetting, setResetting] = useState(false);
+    const [statusBusy, setStatusBusy] = useState<string | null>(null);
 
     const fetchTeams = useCallback(async () => {
         if (!selectedEvent) return;
@@ -150,17 +155,41 @@ export default function TeamsPage() {
         }
     };
 
+    const generateTeams = async () => {
+        if (generating || !selectedEvent || initialized) return;
+        setGenerating(true);
+        setError("");
+        setSuccess("");
+        try {
+            const response = await fetch("/api/admin/teams/generate", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ event_id: selectedEvent, count: Number(batchSize) }),
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Unable to generate teams");
+            setSuccess(`Created ${result.count} empty teams. Open registration when ready.`);
+            await fetchTeams();
+        } catch (error) {
+            setError(error instanceof Error ? error.message : "Unable to generate teams");
+        } finally {
+            setGenerating(false);
+        }
+    };
+
     const deleteTeam = async (teamId: string, teamName: string) => {
         if (!confirm(`Are you sure you want to delete "${teamName}"? This will also remove all players in this team.`)) return;
 
         try {
-            await fetch(`/api/admin/teams?id=${teamId}`, { method: "DELETE" });
-            fetchTeams();
+            const response = await fetch(`/api/admin/teams?id=${teamId}`, { method: "DELETE" });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not delete team");
+            await fetchTeams();
             setSuccess(`"${teamName}" deleted successfully`);
             setTimeout(() => setSuccess(""), 3000);
         } catch (err) {
             console.error("Delete error:", err);
-            setError("Failed to delete team");
+            setError((err as Error).message);
         }
     };
 
@@ -168,13 +197,15 @@ export default function TeamsPage() {
         if (!confirm(`Remove ${player.player_name} (@${player.username}) from this team? They will need to register again.`)) return;
 
         try {
-            await fetch(`/api/admin/players/${player.id}`, { method: "DELETE" });
-            fetchTeams();
+            const response = await fetch(`/api/admin/players/${player.id}`, { method: "DELETE" });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not remove player");
+            await fetchTeams();
             setSuccess(`${player.player_name} removed successfully`);
             setTimeout(() => setSuccess(""), 3000);
         } catch (err) {
             console.error("Remove player error:", err);
-            setError("Failed to remove player");
+            setError((err as Error).message);
         }
     };
 
@@ -207,14 +238,16 @@ export default function TeamsPage() {
 
     const toggleDisqualify = async (team: Team) => {
         try {
-            await fetch("/api/admin/teams", {
+            const response = await fetch("/api/admin/teams", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ id: team.id, is_disqualified: !team.is_disqualified }),
             });
-            fetchTeams();
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not change team status");
+            await fetchTeams();
         } catch (err) {
-            console.error("Toggle error:", err);
+            setError((err as Error).message);
         }
     };
 
@@ -222,17 +255,29 @@ export default function TeamsPage() {
         const team = teams.find((t) => t.id === teamId);
         if (!team) return;
 
-        const newScore = Math.max(0, team.score + adjustment);
         try {
-            await fetch("/api/admin/teams", {
-                method: "PUT",
+            const response = await fetch("/api/admin/teams/score", {
+                method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: teamId, score: newScore }),
+                body: JSON.stringify({ team_id: teamId, adjustment }),
             });
-            fetchTeams();
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not adjust score");
+            await fetchTeams();
         } catch (err) {
-            console.error("Score adjust error:", err);
+            setError((err as Error).message);
         }
+    };
+
+    const changeRegistration = async (team: Team, registration_status: "open" | "closed") => {
+        setStatusBusy(team.id);
+        try {
+            const response = await fetch("/api/admin/teams", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: team.id, registration_status }) });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not change registration");
+            await fetchTeams();
+        } catch (error) { setError((error as Error).message); }
+        finally { setStatusBusy(null); }
     };
 
     const openMoveDialog = (player: TeamMember) => {
@@ -261,7 +306,7 @@ export default function TeamsPage() {
             const data = await response.json();
 
             if (data.success) {
-                setSuccess(`Password reset for ${resetPlayer.player_name} to: ${newPassword}`);
+                setSuccess(`Password reset for ${resetPlayer.player_name}`);
                 setIsResetDialogOpen(false);
                 setResetPlayer(null);
                 setNewPassword("");
@@ -282,7 +327,7 @@ export default function TeamsPage() {
 
     // Get teams with room for move dialog
     const teamsWithRoom = teams.filter(t =>
-        t.id !== selectedPlayer?.team_id &&
+        t.registration_status === "open" && t.id !== selectedPlayer?.team_id &&
         (t.members?.length || 0) < (t.max_players || 2)
     );
 
@@ -317,7 +362,7 @@ export default function TeamsPage() {
             <div className="flex gap-4 items-end">
                 <div className="flex-1">
                     <Label className="text-gray-300">Select Event</Label>
-                    <Select value={selectedEvent} onValueChange={setSelectedEvent}>
+                    <Select disabled={generating} value={selectedEvent} onValueChange={setSelectedEvent}>
                         <SelectTrigger className="bg-zinc-900 border-white/10 text-white">
                             <SelectValue placeholder="Select an event" />
                         </SelectTrigger>
@@ -342,7 +387,7 @@ export default function TeamsPage() {
 
                 <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
                     <DialogTrigger asChild>
-                        <Button className="bg-white hover:bg-gray-200 text-black" disabled={!selectedEvent}>
+                        <Button className="bg-white hover:bg-gray-200 text-black" disabled={!selectedEvent || !!events.find(e => e.id === selectedEvent)?.hunt_started_at}>
                             + Create Team
                         </Button>
                     </DialogTrigger>
@@ -396,6 +441,17 @@ export default function TeamsPage() {
                 </Dialog>
             </div>
 
+            {initialized ? <p>Team registration closed when the hunt started.</p> : selectedEvent && (
+                <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); void generateTeams(); }}>
+                    <div>
+                        <Label htmlFor="batch-size">Number of empty teams</Label>
+                        <Input id="batch-size" type="number" required min={1} max={100} value={batchSize}
+                            onChange={event => setBatchSize(event.target.value)} disabled={generating} />
+                    </div>
+                    <Button type="submit" disabled={generating}>{generating ? "Generating..." : "Generate Teams"}</Button>
+                </form>
+            )}
+
             {/* Teams List */}
             <div className="space-y-4">
                 {teams.length === 0 ? (
@@ -414,6 +470,8 @@ export default function TeamsPage() {
                                         <Badge className="bg-white/10 text-gray-300 border-white/20">
                                             {team.members?.length || 0}/{team.max_players || 2} players
                                         </Badge>
+                                        <Badge>{team.registration_status || "pending"}</Badge>
+                                        <Button size="sm" disabled={statusBusy === team.id || !!events.find(e => e.id === selectedEvent)?.hunt_started_at} onClick={() => changeRegistration(team, team.registration_status === "open" ? "closed" : "open")}>{team.registration_status === "open" ? "Close registration" : "Open registration"}</Button>
                                         {team.is_disqualified && (
                                             <Badge variant="destructive">Disqualified</Badge>
                                         )}

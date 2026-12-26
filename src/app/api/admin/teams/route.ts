@@ -1,7 +1,7 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, count } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { events, teams } from "@/db/schema";
+import { events, teamMembers, teams } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth/session";
 
 const apiTeam = (t: typeof teams.$inferSelect) => ({
@@ -58,6 +58,7 @@ export async function POST(request: NextRequest) {
     if (!event_id || !team_name) {
       return NextResponse.json({ success: false, message: "Event ID and team name are required" }, { status: 400 });
     }
+    if (typeof team_name !== "string" || !team_name.trim() || team_name.length > 100 || !Number.isSafeInteger(min_players) || !Number.isSafeInteger(max_players) || min_players < 1 || max_players < min_players || max_players > 100) return NextResponse.json({ success: false, message: "Enter a team name and player limits between 1 and 100" }, { status: 400 });
 
     const [event] = await db
       .select({ organizationId: events.organizationId })
@@ -74,18 +75,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const [row] = await db
-      .insert(teams)
-      .values({
-        eventId: event_id,
-        organizationId: event.organizationId,
-        teamName: team_name,
-        minPlayers: min_players,
-        maxPlayers: max_players,
-      })
-      .returning();
-
-    return NextResponse.json({ success: true, data: apiTeam(row) });
+    const outcome = await db.transaction(async tx => {
+      const [locked] = await tx.select().from(events).where(eq(events.id, event_id)).limit(1).for("update");
+      if (!locked || locked.huntStartedAt) return { status: 409, message: "New teams are closed after hunt initialization" } as const;
+      const existing = await tx.select({ id: teams.id, name: teams.teamName }).from(teams).where(eq(teams.eventId, event_id));
+      if (existing.some(row => row.name.toLowerCase() === team_name.trim().toLowerCase())) return { status: 409, message: "Team name already exists in this event" } as const;
+      const [row] = await tx.insert(teams).values({ eventId: event_id, organizationId: locked.organizationId, teamName: team_name.trim(), minPlayers: min_players, maxPlayers: max_players }).returning();
+      return { status: 200, row } as const;
+    });
+    if (!outcome.row) return NextResponse.json({ success: false, message: outcome.message }, { status: outcome.status });
+    return NextResponse.json({ success: true, data: apiTeam(outcome.row) });
   } catch (error) {
     console.error("Team create error:", error);
     return NextResponse.json({ success: false, message: "Failed to create team" }, { status: 500 });
@@ -111,17 +110,29 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const values: Partial<typeof teams.$inferInsert> = {};
-    if (input.team_name !== undefined) values.teamName = input.team_name;
-    if (input.score !== undefined) values.score = input.score;
-    if (input.is_disqualified !== undefined) values.isDisqualified = input.is_disqualified;
-    if (input.current_step !== undefined) values.currentStep = input.current_step;
-    if (input.min_players !== undefined) values.minPlayers = input.min_players;
-    if (input.max_players !== undefined) values.maxPlayers = input.max_players;
-    if (input.registration_status !== undefined) values.registrationStatus = input.registration_status;
-
-    await db.update(teams).set(values).where(eq(teams.id, id));
-    return NextResponse.json({ success: true });
+    if (input.score !== undefined || input.current_step !== undefined) return NextResponse.json({ success: false, message: "Use the dedicated gameplay scoring action" }, { status: 400 });
+    const outcome = await db.transaction(async tx => {
+      const [event] = await tx.select().from(events).where(eq(events.id, team.eventId)).limit(1).for("update");
+      if (!event) return { status: 404, message: "Event not found" };
+      const [current] = await tx.select().from(teams).where(eq(teams.id, id)).limit(1).for("update");
+      if (!current) return { status: 404, message: "Team not found" };
+      if (event.huntStatus === "completed" || event.huntStartedAt && ["team_name", "min_players", "max_players", "registration_status"].some(key => key in input)) return { status: 409, message: "Team membership settings are locked after hunt initialization" };
+      const min = input.min_players ?? current.minPlayers, max = input.max_players ?? current.maxPlayers;
+      if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 1 || max < min || max > 100) return { status: 400, message: "Invalid player limits" };
+      const [{ members }] = await tx.select({ members: count() }).from(teamMembers).where(eq(teamMembers.teamId, id));
+      if (max < members) return { status: 409, message: "Maximum players cannot be below current membership" };
+      if (input.registration_status !== undefined && !["open", "closed"].includes(input.registration_status)) return { status: 400, message: "Invalid registration status" };
+      if (input.registration_status === "open" && members >= max) return { status: 409, message: "Team is full" };
+      if (input.team_name !== undefined && (typeof input.team_name !== "string" || !input.team_name.trim())) return { status: 400, message: "Team name is required" };
+      if (input.team_name !== undefined) {
+        const duplicate = await tx.select({ id: teams.id, name: teams.teamName }).from(teams).where(eq(teams.eventId, team.eventId));
+        if (duplicate.some(row => row.id !== id && row.name.toLowerCase() === input.team_name.trim().toLowerCase())) return { status: 409, message: "Team name already exists" };
+      }
+      if (input.registration_status === "open" && !event.isActive) await tx.update(events).set({ isActive: true }).where(eq(events.id, event.id));
+      await tx.update(teams).set({ ...(input.team_name !== undefined && { teamName: input.team_name.trim() }), ...(input.is_disqualified !== undefined && { isDisqualified: !!input.is_disqualified }), minPlayers: min, maxPlayers: max, ...(input.registration_status !== undefined && { registrationStatus: input.registration_status }) }).where(eq(teams.id, id));
+      return { status: 200, message: "Team updated" };
+    });
+    return NextResponse.json({ success: outcome.status === 200, message: outcome.message }, { status: outcome.status });
   } catch (error) {
     console.error("Team update error:", error);
     return NextResponse.json({ success: false, message: "Failed to update team" }, { status: 500 });
@@ -146,8 +157,13 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    await db.delete(teams).where(eq(teams.id, id));
-    return NextResponse.json({ success: true });
+    const outcome = await db.transaction(async tx => {
+      const [event] = await tx.select().from(events).where(eq(events.id, team.eventId)).limit(1).for("update");
+      if (!event || event.huntStartedAt) return false;
+      await tx.delete(teams).where(eq(teams.id, id));
+      return true;
+    });
+    return NextResponse.json({ success: outcome, message: outcome ? undefined : "Teams cannot be deleted after hunt initialization" }, { status: outcome ? 200 : 409 });
   } catch (error) {
     console.error("Team delete error:", error);
     return NextResponse.json({ success: false, message: "Failed to delete team" }, { status: 500 });

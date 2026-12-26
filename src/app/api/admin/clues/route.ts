@@ -55,31 +55,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, message: "Missing required fields" }, { status: 400 });
     }
 
-    const [event] = await db
-      .select({ organizationId: events.organizationId })
-      .from(events)
-      .where(eq(events.id, event_id))
-      .limit(1);
-
-    if (!event) return NextResponse.json({ success: false, message: "Event not found" }, { status: 404 });
-
-    if (auth.role !== "super_admin" && event.organizationId !== auth.organizationId) {
-      return NextResponse.json(
-        { success: false, message: "Forbidden: You cannot add clues to another organization's event" },
-        { status: 403 }
-      );
-    }
-
-    const [row] = await db.insert(clues).values({
-      eventId: event_id,
-      stepNumber: Number(step_number),
-      clueText: clue_text,
-      locationName: location_name || null,
-      hintText: hint_text || null,
-      adminNotes: admin_notes || null,
-    }).returning();
-
-    return NextResponse.json({ success: true, data: asApiClue(row) });
+    if (!Number.isSafeInteger(Number(step_number)) || Number(step_number) < 1 || typeof clue_text !== "string" || !clue_text.trim()) return NextResponse.json({ success: false, message: "Valid step and clue text are required" }, { status: 400 });
+    const result = await db.transaction(async tx => {
+      const [event] = await tx.select().from(events).where(eq(events.id, event_id)).limit(1).for("update");
+      if (!event) return { status: 404, message: "Event not found" } as const;
+      if (auth.role !== "super_admin" && event.organizationId !== auth.organizationId) return { status: 403, message: "Forbidden event" } as const;
+      if (event.huntStartedAt || event.huntStatus === "completed") return { status: 409, message: "Clues are locked after hunt initialization" } as const;
+      const steps = await tx.select({step: clues.stepNumber}).from(clues).where(eq(clues.eventId, event.id));
+      if (step_number !== steps.length + 1 || steps.some(c => c.step === step_number)) return {status:409,message:"Clue order changed. Refresh and retry."} as const;
+      const [row] = await tx.insert(clues).values({ eventId: event_id, stepNumber: Number(step_number), clueText: clue_text.trim(), locationName: location_name || null, hintText: hint_text || null, adminNotes: admin_notes || null }).returning();
+      return { status: 200, row } as const;
+    });
+    if (!result.row) return NextResponse.json({ success: false, message: result.message }, { status: result.status });
+    return NextResponse.json({ success: true, data: asApiClue(result.row) });
   } catch (error) {
     console.error("Clue creation error:", error);
     return NextResponse.json({ success: false, message: "Failed to create clue" }, { status: 500 });
@@ -96,7 +84,7 @@ export async function PUT(request: NextRequest) {
     if (!id) return NextResponse.json({ success: false, message: "Clue ID required" }, { status: 400 });
 
     const [clueWithEvent] = await db
-      .select({ id: clues.id, organizationId: events.organizationId })
+      .select({ id: clues.id, eventId: clues.eventId, organizationId: events.organizationId })
       .from(clues)
       .innerJoin(events, eq(events.id, clues.eventId))
       .where(eq(clues.id, id))
@@ -111,15 +99,20 @@ export async function PUT(request: NextRequest) {
       );
     }
 
+    if (input.step_number !== undefined) return NextResponse.json({ success: false, message: "Use the atomic reorder action to change clue steps" }, { status: 400 });
     const values: Partial<typeof clues.$inferInsert> = {};
-    if (input.step_number !== undefined) values.stepNumber = Number(input.step_number);
     if (input.clue_text !== undefined) values.clueText = input.clue_text;
     if (input.location_name !== undefined) values.locationName = input.location_name;
     if (input.hint_text !== undefined) values.hintText = input.hint_text;
     if (input.admin_notes !== undefined) values.adminNotes = input.admin_notes;
 
-    await db.update(clues).set(values).where(eq(clues.id, id));
-    return NextResponse.json({ success: true });
+    const outcome = await db.transaction(async tx => {
+      const [event] = await tx.select().from(events).where(eq(events.id, clueWithEvent.eventId)).limit(1).for("update");
+      if (!event || event.huntStartedAt || event.huntStatus === "completed") return false;
+      await tx.update(clues).set(values).where(eq(clues.id, id));
+      return true;
+    });
+    return NextResponse.json({ success: outcome, message: outcome ? undefined : "Clues are locked after hunt initialization" }, { status: outcome ? 200 : 409 });
   } catch (error) {
     console.error("Clue update error:", error);
     return NextResponse.json({ success: false, message: "Failed to update clue" }, { status: 500 });
@@ -135,7 +128,7 @@ export async function DELETE(request: NextRequest) {
     if (!id) return NextResponse.json({ success: false, message: "Clue ID required" }, { status: 400 });
 
     const [clueWithEvent] = await db
-      .select({ id: clues.id, organizationId: events.organizationId })
+      .select({ id: clues.id, eventId: clues.eventId, organizationId: events.organizationId })
       .from(clues)
       .innerJoin(events, eq(events.id, clues.eventId))
       .where(eq(clues.id, id))
@@ -150,8 +143,17 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    await db.delete(clues).where(eq(clues.id, id));
-    return NextResponse.json({ success: true });
+    const outcome = await db.transaction(async tx => {
+      const [event] = await tx.select().from(events).where(eq(events.id, clueWithEvent.eventId)).limit(1).for("update");
+      if (!event || event.huntStartedAt || event.huntStatus === "completed") return false;
+      await tx.delete(clues).where(eq(clues.id, id));
+      const remaining = await tx.select({ id: clues.id, step: clues.stepNumber }).from(clues).where(eq(clues.eventId, clueWithEvent.eventId)).orderBy(asc(clues.stepNumber));
+      const max = Math.max(0, ...remaining.map(clue => clue.step));
+      for (const [index, clue] of remaining.entries()) await tx.update(clues).set({ stepNumber: max + index + 1 }).where(eq(clues.id, clue.id));
+      for (const [index, clue] of remaining.entries()) await tx.update(clues).set({ stepNumber: index + 1 }).where(eq(clues.id, clue.id));
+      return true;
+    });
+    return NextResponse.json({ success: outcome, message: outcome ? undefined : "Clues are locked after hunt initialization" }, { status: outcome ? 200 : 409 });
   } catch (error) {
     console.error("Clue delete error:", error);
     return NextResponse.json({ success: false, message: "Failed to delete clue" }, { status: 500 });

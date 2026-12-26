@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+
+import { safeReturn } from "@/lib/auth/redirects";
+
+function getSafeRedirectUrl() {
+    return safeReturn(new URLSearchParams(window.location.search).get("redirect"), true);
+}
 
 export default function AdminLoginPage() {
     const router = useRouter();
@@ -17,51 +23,47 @@ export default function AdminLoginPage() {
     const [isLoading, setIsLoading] = useState(false);
     const [isCheckingSession, setIsCheckingSession] = useState(true);
 
+    // Use a ref for mounted state to survive React 18 strict mode double-invocation
+    const isMountedRef = useRef(true);
+
     // Auto-detect existing active session and redirect straight to dashboard
     useEffect(() => {
-        let isMounted = true;
+        isMountedRef.current = true;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
 
         async function checkActiveSession() {
-            // 1. Check local storage
-            const storedAdmin = localStorage.getItem("admin");
-            if (storedAdmin) {
-                try {
-                    JSON.parse(storedAdmin);
-                    if (isMounted) {
-                        router.replace("/admin/events");
-                        return;
-                    }
-                } catch {
-                    localStorage.removeItem("admin");
-                }
-            }
-
-            // 2. Check server session cookie
             try {
-                const res = await fetch("/api/auth/me");
+                // Always verify with the server
+                const res = await fetch("/api/auth/me", { signal: controller.signal });
+
+                if (!isMountedRef.current) return;
+
                 if (res.ok) {
                     const data = await res.json();
+                    if (!isMountedRef.current) return;
                     if (data?.success && data?.admin) {
-                        localStorage.setItem("admin", JSON.stringify(data.admin));
-                        if (isMounted) {
-                            router.replace("/admin/events");
-                            return;
-                        }
+                        router.replace(getSafeRedirectUrl());
+                        return;
                     }
                 }
             } catch (err) {
+                if (!isMountedRef.current) return;
                 console.error("Session check error:", err);
-            }
-
-            if (isMounted) {
-                setIsCheckingSession(false);
+            } finally {
+                if (isMountedRef.current) {
+                    clearTimeout(timeoutId);
+                    setIsCheckingSession(false);
+                }
             }
         }
 
         checkActiveSession();
 
         return () => {
-            isMounted = false;
+            isMountedRef.current = false;
+            controller.abort();
+            clearTimeout(timeoutId);
         };
     }, [router]);
 
@@ -80,8 +82,7 @@ export default function AdminLoginPage() {
             const data = await response.json();
 
             if (data.success) {
-                localStorage.setItem("admin", JSON.stringify(data.admin));
-                router.push("/admin/events");
+                router.replace(getSafeRedirectUrl());
             } else {
                 setError(data.message || "Invalid credentials");
             }

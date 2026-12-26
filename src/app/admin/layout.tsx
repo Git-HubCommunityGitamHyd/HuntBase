@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import type { Team } from "@/lib/types";
+
 
 const navItems = [
     { href: "/admin/events", label: "Events", icon: "📅" },
@@ -12,76 +12,75 @@ const navItems = [
     { href: "/admin/teams", label: "Teams", icon: "👥" },
     { href: "/admin/qr-codes", label: "QR Codes", icon: "📱" },
     { href: "/admin/monitor", label: "Live Monitor", icon: "📡" },
+    { href: "/admin/theme", label: "Theme", icon: "🎨" },
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
     const router = useRouter();
     const pathname = usePathname();
-    const [admin, setAdmin] = useState<Team | null>(null);
+    const [admin, setAdmin] = useState<{ username: string; role: string } | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+    const isMountedRef = useRef(true);
 
-    // Hydrate admin from localStorage or server session on mount
+    // Verify the admin session with the server
     useEffect(() => {
-        let isMounted = true;
+        isMountedRef.current = true;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
 
-        async function verifyAdminAuth() {
-            // 1. Try local storage cache first
-            const storedAdmin = localStorage.getItem("admin");
-            if (storedAdmin) {
-                try {
-                    const parsed = JSON.parse(storedAdmin);
-                    if (isMounted) {
-                        setAdmin(parsed);
-                        setIsLoading(false);
-                        return;
-                    }
-                } catch {
-                    localStorage.removeItem("admin");
-                }
-            }
-
-            // 2. If not in localStorage, verify against server session
+        async function verifySession() {
             try {
-                const res = await fetch("/api/auth/me");
+                // Always verify with server (authoritative)
+                const res = await fetch("/api/auth/me", { signal: controller.signal });
+
+                if (!isMountedRef.current) return;
+
                 if (res.ok) {
                     const data = await res.json();
-                    if (data.success && data.admin) {
-                        localStorage.setItem("admin", JSON.stringify(data.admin));
-                        if (isMounted) {
-                            setAdmin(data.admin);
-                            setIsLoading(false);
-                            return;
-                        }
+                    if (!isMountedRef.current) return;
+                    if (data?.success && data?.admin) {
+                        setAdmin(data.admin);
+                        if (isMountedRef.current) setIsLoading(false);
+                        return;
                     }
                 }
+                // 401 or invalid response - clear and redirect
+                if (isMountedRef.current) {
+                    setIsLoading(false);
+                    router.replace(`/admin-login?redirect=${encodeURIComponent(pathname + location.search)}`);
+                }
             } catch (err) {
-                console.error("Failed to verify server session:", err);
-            }
-
-            // 3. If neither worked, redirect to login
-            if (isMounted) {
-                setIsLoading(false);
-                router.push("/admin-login");
+                if (!isMountedRef.current) return;
+                console.error("Session verification error:", err);
+                if (isMountedRef.current) {
+                    setIsLoading(false);
+                    router.replace(`/admin-login?redirect=${encodeURIComponent(pathname + location.search)}`);
+                }
+            } finally {
+                if (isMountedRef.current) {
+                    clearTimeout(timeoutId);
+                }
             }
         }
 
-        verifyAdminAuth();
+        verifySession();
 
         return () => {
-            isMounted = false;
+            isMountedRef.current = false;
+            controller.abort();
+            clearTimeout(timeoutId);
         };
-    }, [router]);
+    }, [router, pathname]);
 
     const handleLogout = async () => {
         try {
-            await fetch("/api/auth/logout", { method: "POST" });
+            await fetch("/api/auth/logout?role=admin", { method: "POST" });
         } catch (err) {
             console.error("Logout request failed:", err);
         } finally {
-            localStorage.removeItem("admin");
             setAdmin(null);
-            router.push("/admin-login");
+            router.replace("/admin-login");
         }
     };
 
@@ -93,7 +92,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         );
     }
 
-    if (!admin) return null;
+    if (!admin) {
+        return null;
+    }
 
     return (
         <div className="min-h-screen bg-black">

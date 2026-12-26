@@ -6,7 +6,7 @@ import { getSession } from "@/lib/auth/session";
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await getSession(request);
+    const session = await getSession(request, 'admin');
     if (!session || session.kind !== "admin") {
       return NextResponse.json({ success: false, admin: null }, { status: 401 });
     }
@@ -40,7 +40,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       admin: { ...hostUser, organization: organization ?? null, is_admin: true },
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Session verification error:", error);
     return NextResponse.json({ success: false, admin: null }, { status: 500 });

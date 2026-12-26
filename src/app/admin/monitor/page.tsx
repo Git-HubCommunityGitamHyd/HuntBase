@@ -17,6 +17,7 @@ import { formatDateTime } from "@/lib/utils/helpers";
 
 interface TeamWithScan extends Team {
     lastScan?: Scan;
+    clueMs?: number | null;
 }
 
 interface FakeQRScanWithDetails extends FakeQRScan {
@@ -33,6 +34,10 @@ export default function MonitorPage() {
     const [showClueReference, setShowClueReference] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
     const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
+    const [clockState, setClockState] = useState<string>("waiting");
+    const [clockReceivedAt, setClockReceivedAt] = useState(0);
+    const [clockBudget, setClockBudget] = useState<number | null>(null);
+    const [pollError, setPollError] = useState("");
     const [fakeQRScans, setFakeQRScans] = useState<FakeQRScanWithDetails[]>([]);
     const [mutatingTeamId, setMutatingTeamId] = useState<string | null>(null);
     const [isEndingEvent, setIsEndingEvent] = useState(false);
@@ -45,7 +50,7 @@ export default function MonitorPage() {
         const currentReqId = ++pollSequenceRef.current;
 
         try {
-            const response = await fetch(`/api/admin/monitor?event_id=${encodeURIComponent(selectedEvent)}`, { cache: "no-store" });
+            const response = await fetch(`/api/admin/monitor?event_id=${encodeURIComponent(selectedEvent)}`, { cache: "no-store", signal: AbortSignal.timeout(15000) });
             if (!response.ok) {
                 throw new Error(`HTTP error ${response.status}`);
             }
@@ -59,9 +64,15 @@ export default function MonitorPage() {
                 setClues(data.clues || []);
                 setTotalClues(data.totalClues || 0);
                 setFakeQRScans(data.fakeScans || []);
+                setClockState(data.clock?.state || "waiting");
+                setTimeRemaining(data.clock?.remainingMs ?? null);
+                setClockBudget(data.clock?.remainingMs ?? null);
+                setClockReceivedAt(performance.now());
+                setPollError("");
             }
         } catch (error) {
             console.error("Monitor polling error:", error);
+            if (currentReqId === pollSequenceRef.current) setPollError("Monitor unavailable. Retrying...");
         } finally {
             if (currentReqId === pollSequenceRef.current) {
                 setIsLoading(false);
@@ -71,7 +82,7 @@ export default function MonitorPage() {
 
     const fetchEvents = useCallback(async () => {
         try {
-            const response = await fetch("/api/admin/events", { cache: "no-store" });
+            const response = await fetch("/api/admin/events", { cache: "no-store", signal: AbortSignal.timeout(15000) });
             if (!response.ok) throw new Error(`HTTP error ${response.status}`);
             const result = await response.json();
             const data = result.success ? (result.data as Event[]) : [];
@@ -83,6 +94,7 @@ export default function MonitorPage() {
                     : data.find((event) => event.is_active)?.id || data[0]?.id || ""
             );
         } catch (error) {
+            setPollError("Events unavailable. Refresh to retry.");
             console.error("Failed to fetch events:", error);
         } finally {
             setIsLoading(false);
@@ -95,39 +107,26 @@ export default function MonitorPage() {
 
     useEffect(() => {
         if (selectedEvent) {
-            void fetchTeams();
-            const interval = setInterval(() => {
-                void fetchTeams();
-                void fetchEvents();
-            }, 5000);
-            return () => clearInterval(interval);
+            const invalidate = () => { pollSequenceRef.current++; };
+            let stopped = false;
+            let timer: ReturnType<typeof setTimeout>;
+            async function poll() {
+                await Promise.all([fetchTeams(), fetchEvents()]);
+                if (!stopped) timer = setTimeout(poll, 5000);
+            }
+            void poll();
+            return () => { stopped = true; invalidate(); clearTimeout(timer); };
         }
     }, [selectedEvent, fetchTeams, fetchEvents]);
 
-    // Timer effect - updates every second when hunt is active
+    // Interpolate the most recent server clock only while gameplay is active.
     useEffect(() => {
-        const activeEvent = events.find((e) => e.id === selectedEvent);
-
-        if (!activeEvent?.hunt_started_at) {
-            setTimeRemaining(null);
-            return;
-        }
-
-        const huntDuration = (activeEvent.hunt_duration_minutes || 60) * 60 * 1000;
-        const huntStartTime = new Date(activeEvent.hunt_started_at).getTime();
-        const huntEndTime = huntStartTime + huntDuration;
-
-        const updateTimer = () => {
-            const now = Date.now();
-            const remaining = Math.max(0, huntEndTime - now);
-            setTimeRemaining(remaining);
-        };
-
-        updateTimer();
-        const interval = setInterval(updateTimer, 1000);
-
+        if (clockState !== "active" || clockBudget === null) return;
+        const initial = clockBudget;
+        const initialAt = clockReceivedAt;
+        const interval = setInterval(() => setTimeRemaining(Math.max(0, initial - (performance.now() - initialAt))), 1000);
         return () => clearInterval(interval);
-    }, [events, selectedEvent]);
+    }, [clockState, clockReceivedAt, clockBudget]);
 
     const toggleDisqualify = async (team: Team) => {
         setMutatingTeamId(team.id);
@@ -184,19 +183,20 @@ export default function MonitorPage() {
     };
 
     const endEvent = async () => {
-        if (!confirm("Are you sure you want to end this event? This will deactivate it.")) return;
+        if (!confirm("Stop this hunt for all players?")) return;
 
         setIsEndingEvent(true);
         try {
-            const response = await fetch("/api/admin/events", {
-                method: "PUT",
+            const response = await fetch("/api/admin/events/stop-hunt", {
+                method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: selectedEvent, is_active: false }),
+                body: JSON.stringify({ event_id: selectedEvent }),
             });
-            if (!response.ok) throw new Error("Server error ending event");
+
             const data = await response.json();
             if (data.success) {
                 await fetchEvents();
+                await fetchTeams();
             } else {
                 alert(data.message || "Failed to end event");
             }
@@ -236,17 +236,22 @@ export default function MonitorPage() {
                     <p className="text-gray-400 mt-1">Real-time team progress tracking</p>
                 </div>
 
-                {activeEvent?.is_active && (
+                {(clockState === "active" || clockState === "paused") && (
                     <Button variant="destructive" onClick={endEvent} disabled={isEndingEvent}>
                         {isEndingEvent ? "Ending..." : "End Event"}
                     </Button>
                 )}
             </div>
+            {pollError && <p role="alert" className="text-red-400">{pollError}</p>}
 
             {/* Event Selector */}
             <div className="w-64">
                 <Label className="text-gray-300">Select Event</Label>
-                <Select value={selectedEvent} onValueChange={setSelectedEvent}>
+                <Select value={selectedEvent} onValueChange={id => {
+                    pollSequenceRef.current++;
+                    setTeams([]); setClues([]); setTotalClues(0); setFakeQRScans([]);
+                    setClockState("waiting"); setTimeRemaining(null); setSelectedEvent(id);
+                }}>
                     <SelectTrigger className="bg-zinc-900 border-white/10 text-white">
                         <SelectValue placeholder="Select an event" />
                     </SelectTrigger>
@@ -306,8 +311,12 @@ export default function MonitorPage() {
                         <div className="flex items-center justify-between">
                             <div className="flex items-center gap-4">
                                 <div className="text-lg font-semibold">
-                                    {!activeEvent.hunt_started_at ? (
+                                    {clockState === "waiting" ? (
                                         <span className="text-gray-400">⏸️ Hunt Not Started</span>
+                                    ) : clockState === "paused" ? (
+                                        <span className="text-yellow-400">Hunt Paused</span>
+                                    ) : clockState === "stopped" || clockState === "completed" ? (
+                                        <span className="text-gray-400">Hunt Ended</span>
                                     ) : timeRemaining === 0 ? (
                                         <span className="text-red-400">⏰ Time&apos;s Up!</span>
                                     ) : (
@@ -463,6 +472,7 @@ export default function MonitorPage() {
                                                     </div>
                                                     <span className="text-gray-400 text-xs">
                                                         {team.current_step}/{totalClues}
+                                                        {team.clueMs != null && <> · Clue {formatTimeRemaining(team.clueMs + (clockState === "active" ? (clockBudget ?? 0) - (timeRemaining ?? 0) : 0))}</>}
                                                     </span>
                                                 </div>
                                             </td>
@@ -478,7 +488,7 @@ export default function MonitorPage() {
                                                     </Badge>
                                                 ) : (
                                                     <Badge className="bg-blue-500/20 text-blue-400 border-blue-500/50">
-                                                        Active
+                                                        {clockState}
                                                     </Badge>
                                                 )}
                                             </td>

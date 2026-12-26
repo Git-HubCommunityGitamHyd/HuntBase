@@ -40,12 +40,11 @@ import {
     requireVerifiedPlayer,
     requireAdmin,
     requireSuperAdmin,
-    SESSION_COOKIE_NAME,
+    sessionCookies,
 } from "../src/lib/auth/session";
 
 const TEST_SECRET = "0123456789abcdef0123456789abcdef";
 process.env.SESSION_SECRET = TEST_SECRET;
-process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://mock:mock@localhost:5432/huntbase";
 
 let totalAssertions = 0;
 let passedAssertions = 0;
@@ -87,7 +86,7 @@ function buildClaims(overrides: Partial<SessionClaims> = {}): SessionClaims {
 function requestWithCookie(token?: string, path = "http://localhost:3000/api/test"): NextRequest {
     const req = new NextRequest(path, { method: "POST" });
     if (token) {
-        req.cookies.set(SESSION_COOKIE_NAME, token);
+        req.cookies.set(sessionCookies.player, token);
     }
     return req;
 }

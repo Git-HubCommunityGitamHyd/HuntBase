@@ -67,7 +67,7 @@ export async function POST(request: NextRequest) {
             } else if (action === "resume") {
                 newStatus = "active";
             } else {
-                newStatus = event.huntStatus === "paused" ? "active" : "paused";
+                return {status:400,data:{success:false,message:"Choose pause or resume"}};
             }
 
             // Idempotent handling if already in desired status

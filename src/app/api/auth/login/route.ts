@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { events, teamMembers, teams } from "@/db/schema";
@@ -39,10 +39,11 @@ export async function POST(request: NextRequest) {
         huntFinishedAt: teams.huntFinishedAt,
         eventName: events.name,
         eventIsActive: events.isActive,
+        huntStatus: events.huntStatus,
       })
       .from(teamMembers)
       .innerJoin(teams, eq(teams.id, teamMembers.teamId))
-      .innerJoin(events, eq(events.id, teams.eventId))
+      .innerJoin(events, and(eq(events.id, teams.eventId), eq(events.organizationId, teams.organizationId)))
       .where(eq(sql`lower(${teamMembers.username})`, username))
       .limit(1);
 
@@ -60,9 +61,7 @@ export async function POST(request: NextRequest) {
         { status: 401 }
       );
     }
-    if (passwordCheck.upgradedHash) {
-      await db.update(teamMembers).set({ passwordHash: passwordCheck.upgradedHash }).where(eq(teamMembers.id, record.id));
-    }
+
 
     if (record.isDisqualified) {
       return NextResponse.json(
@@ -71,14 +70,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!record.eventIsActive) {
+    if (!record.eventIsActive && !(record.huntStatus === "completed" && record.huntFinishedAt)) {
       return NextResponse.json(
         { success: false, message: `The event "${record.eventName}" is not currently active` },
         { status: 403 }
       );
     }
 
-    const sessionToken = await createSession({ teamMemberId: record.id });
+    // Serialize issuance with password resets, including legacy hash upgrades.
+    const sessionToken = await db.transaction(async tx => {
+      const [current] = await tx.select({ hash: teamMembers.passwordHash }).from(teamMembers)
+        .where(eq(teamMembers.id, record.id)).for("update");
+      if (current?.hash !== record.passwordHash) return null;
+      if (passwordCheck.upgradedHash) {
+        await tx.update(teamMembers).set({ passwordHash: passwordCheck.upgradedHash }).where(eq(teamMembers.id, record.id));
+      }
+      return createSession({ teamMemberId: record.id }, tx);
+    });
+    if (!sessionToken) return NextResponse.json({ success: false, message: "Please sign in again" }, { status: 401 });
     const response = NextResponse.json({
       success: true,
       message: "Login successful",
@@ -86,6 +95,7 @@ export async function POST(request: NextRequest) {
         id: record.id,
         team_id: record.teamId,
         player_name: record.playerName,
+        is_verified: record.isVerified,
         username: record.username,
         created_at: record.createdAt.toISOString(),
       },
@@ -108,9 +118,8 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    return setSessionCookie(response, sessionToken);
-  } catch (error) {
-    console.error("Login error:", error);
+    return setSessionCookie(response, sessionToken, 'player');
+  } catch {
     return NextResponse.json(
       { success: false, message: "An error occurred" },
       { status: 500 }

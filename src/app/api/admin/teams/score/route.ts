@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { teams } from "@/db/schema";
+import { events, teams } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth/session";
 
 export async function POST(request: NextRequest) {
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
     }
 
     const [team] = await db
-      .select({ id: teams.id, organizationId: teams.organizationId })
+      .select({ id: teams.id, eventId: teams.eventId, organizationId: teams.organizationId })
       .from(teams)
       .where(eq(teams.id, team_id))
       .limit(1);
@@ -36,13 +36,18 @@ export async function POST(request: NextRequest) {
     }
 
     // Additional Issue 8: Atomic SQL update clamped at zero to prevent race conditions
-    const [updated] = await db
+    const [updated] = await db.transaction(async tx => {
+      const [event] = await tx.select().from(events).where(eq(events.id,team.eventId)).for("share");
+      if (!event || event.huntStatus === "completed") return [];
+      return tx
       .update(teams)
       .set({
         score: sql`GREATEST(0, ${teams.score} + ${adjustment})`,
       })
       .where(eq(teams.id, team_id))
       .returning({ id: teams.id, score: teams.score });
+    });
+    if (!updated) return NextResponse.json({success:false,message:"Scores are locked after conclusion"},{status:409});
 
     return NextResponse.json({
       success: true,

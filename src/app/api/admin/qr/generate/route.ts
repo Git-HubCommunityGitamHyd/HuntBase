@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import QRCode from "qrcode";
 import JSZip from "jszip";
@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { clues, events, qrCodes } from "@/db/schema";
 import { generateQRToken } from "@/lib/utils/helpers";
 import { requireAdmin } from "@/lib/auth/session";
+import { configuredAppOrigin } from "@/lib/admin/app-origin";
 
 export async function POST(request: NextRequest) {
   try {
@@ -29,7 +30,10 @@ export async function POST(request: NextRequest) {
     const clueRows = await db.select().from(clues).where(eq(clues.eventId, event_id)).orderBy(asc(clues.stepNumber));
     if (!clueRows.length) return NextResponse.json({ success: false, message: "No clues found for this event" }, { status: 404 });
 
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+    const appUrl = configuredAppOrigin(process.env.NEXT_PUBLIC_APP_URL);
+    if (!appUrl) return NextResponse.json({ success: false, message: "Configure a valid NEXT_PUBLIC_APP_URL before exporting QR codes" }, { status: 503 });
+    const [generated] = await db.select({ id: qrCodes.id }).from(qrCodes).where(eq(qrCodes.eventId, event_id)).limit(1);
+    if ((event.huntStartedAt || event.huntStatus === "completed") && !generated) return NextResponse.json({ success: false, message: "QR codes cannot be generated after hunt initialization" }, { status: 409 });
     const zip = new JSZip();
     const qrRows = await db.select().from(qrCodes).where(eq(qrCodes.eventId, event_id));
     const qrByClue = new Map(qrRows.filter(q => !q.isFake).map(q => [q.clueId, q]));
@@ -37,6 +41,7 @@ export async function POST(request: NextRequest) {
     for (const clue of clueRows) {
       let qr = qrByClue.get(clue.id);
       if (!qr) {
+        if (event.huntStartedAt || event.huntStatus === "completed") return NextResponse.json({ success: false, message: "QR codes cannot be added after hunt initialization" }, { status: 409 });
         const [created] = await db.insert(qrCodes).values({
           eventId: event_id,
           clueId: clue.id,

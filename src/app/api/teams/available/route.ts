@@ -1,7 +1,9 @@
-import { and, count, eq, lt } from "drizzle-orm";
+import { and, count, eq, lt, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { events, teamMembers, teams } from "@/db/schema";
+import { events, organizations, teamMembers, teams, themeConfigs } from "@/db/schema";
+import { brandingFields, resolveBranding, themeFields } from "@/db/theme";
+import { playerTheme } from "@/lib/theme";
 
 // GET - Fetch teams with available slots for registration
 export async function GET() {
@@ -12,15 +14,26 @@ export async function GET() {
         team_name: teams.teamName,
         current_members: count(teamMembers.id),
         max_players: teams.maxPlayers,
+        theme: themeFields,
+        organizationId: teams.organizationId,
+        branding: brandingFields,
       })
       .from(teams)
       .innerJoin(events, eq(events.id, teams.eventId))
+      .innerJoin(organizations, and(eq(organizations.id, teams.organizationId), eq(events.organizationId, teams.organizationId)))
       .leftJoin(teamMembers, eq(teamMembers.teamId, teams.id))
-      .where(and(eq(events.isActive, true), eq(teams.registrationStatus, "open")))
-      .groupBy(teams.id)
+      .leftJoin(themeConfigs, eq(themeConfigs.organizationId, teams.organizationId))
+      .where(and(eq(events.isActive, true), isNull(events.huntStartedAt), eq(teams.registrationStatus, "open")))
+      .groupBy(teams.id, themeConfigs.id, organizations.id)
       .having(lt(count(teamMembers.id), teams.maxPlayers));
 
-    return NextResponse.json({ success: true, data: availableTeams });
+    const brands = await resolveBranding(availableTeams);
+    return NextResponse.json({
+      success: true,
+      data: availableTeams.map(({ id, team_name, current_members, max_players, theme }, i) => ({
+        id, team_name, current_members, max_players, theme: playerTheme(theme), branding: brands[i],
+      })),
+    });
   } catch (error) {
     console.error("Available teams fetch error:", error);
     return NextResponse.json(

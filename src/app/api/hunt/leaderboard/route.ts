@@ -1,42 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { events, teams, clues, scans, eventPauses } from "@/db/schema";
-import { eq, count, max } from "drizzle-orm";
+import { and, eq, count, max } from "drizzle-orm";
 import { computeLeaderboard, RawTeamProgress } from "@/lib/gameplay/leaderboard";
 
-interface CacheEntry {
-    data: unknown;
-    expiresAt: number;
-}
-
-// In-memory cache with 5s TTL to absorb rapid polling surges
-const leaderboardCache = new Map<string, CacheEntry>();
-const CACHE_TTL_MS = 5000;
+import { getSession } from "@/lib/auth/session";
+import { published, publicRanks } from "@/lib/auth/publication";
+import { uuidPattern } from "@/lib/branding";
 
 export async function GET(request: NextRequest) {
     try {
         const { searchParams } = new URL(request.url);
         const eventId = searchParams.get("event_id");
 
-        if (!eventId) {
+        if (!eventId || !uuidPattern.test(eventId)) {
             return NextResponse.json(
                 { success: false, message: "event_id is required" },
                 { status: 400 }
             );
         }
 
-        const now = Date.now();
-        const cached = leaderboardCache.get(eventId);
-        if (cached && cached.expiresAt > now) {
-            return NextResponse.json(cached.data, {
-                headers: { "Cache-Control": "public, s-maxage=5, stale-while-revalidate=10" },
-            });
-        }
-
         // 1. Fetch event metadata
         const [event] = await db
             .select({
-                id: events.id,
+                id: events.id, organizationId: events.organizationId,
                 name: events.name,
                 isActive: events.isActive,
                 huntStatus: events.huntStatus,
@@ -51,6 +38,19 @@ export async function GET(request: NextRequest) {
                 { success: false, message: "Event not found" },
                 { status: 404 }
             );
+        }
+
+        const org = event.organizationId;
+        const requested = searchParams.get("organization_id");
+        if (!org || (requested !== null && requested !== org)) {
+            return NextResponse.json({ success: false }, { status: 403 });
+        }
+        const session = await getSession(request);
+        const admin = await getSession(request, "admin");
+        const authorized = (session?.kind === "player" && session.eventId === eventId && session.organizationId === org)
+          || (admin?.kind === "admin" && (admin.role === "super_admin" || admin.organizationId === org));
+        if (!authorized && !published(org, eventId)) {
+            return NextResponse.json({ success: false }, { status: 403 });
         }
 
         // 2. Count total clues for this event
@@ -70,7 +70,7 @@ export async function GET(request: NextRequest) {
                 huntFinishedAt: teams.huntFinishedAt,
             })
             .from(teams)
-            .where(eq(teams.eventId, eventId));
+            .where(and(eq(teams.eventId, eventId), eq(teams.organizationId, org)));
 
         // 4. Fetch pause intervals to exclude paused time from completion durations
         const eventPauseRows = await db
@@ -88,7 +88,7 @@ export async function GET(request: NextRequest) {
                 latestScanAt: max(scans.scannedAt),
             })
             .from(scans)
-            .where(eq(scans.eventId, eventId))
+            .where(and(eq(scans.eventId, eventId), eq(scans.organizationId, org)))
             .groupBy(scans.teamId);
 
         const latestScanMap = new Map<string, string>();
@@ -131,13 +131,8 @@ export async function GET(request: NextRequest) {
             leaderboard,
         };
 
-        leaderboardCache.set(eventId, {
-            data: responsePayload,
-            expiresAt: now + CACHE_TTL_MS,
-        });
-
-        return NextResponse.json(responsePayload, {
-            headers: { "Cache-Control": "public, s-maxage=5, stale-while-revalidate=10" },
+        return NextResponse.json(authorized ? responsePayload : { leaderboard: publicRanks(leaderboard) }, {
+            headers: { "Cache-Control": "private, no-store" },
         });
     } catch (error) {
         console.error("Leaderboard route error:", error);

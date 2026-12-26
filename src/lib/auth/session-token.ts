@@ -49,10 +49,7 @@ export function getSessionSecret(): string {
     if (secret && secret.trim() === secret && secret.length >= 32) {
         return secret;
     }
-    if (process.env.NODE_ENV === "production") {
-        throw new Error("SESSION_SECRET must be configured with at least 32 bytes in production");
-    }
-    return "0123456789abcdef0123456789abcdef";
+    throw new Error("Configure SESSION_SECRET with at least 32 random characters");
 }
 
 export function validateSessionSecret(secret: unknown): secret is string {

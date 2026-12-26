@@ -1,4 +1,5 @@
 "use client";
+import { configuredAppOrigin } from "@/lib/admin/app-origin";
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -48,7 +49,7 @@ export default function QRCodesPage() {
     const [qrPreview, setQrPreview] = useState<QRPreview | null>(null);
     const [fakeForm, setFakeForm] = useState<FakeQRForm>({
         label: "",
-        redirect_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        redirect_url: "/hunt",
     });
 
     useEffect(() => {
@@ -129,7 +130,7 @@ export default function QRCodesPage() {
             }
 
             setSuccess(`Fake QR "${fakeForm.label}" created successfully!`);
-            setFakeForm({ label: "", redirect_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" });
+            setFakeForm({ label: "", redirect_url: "/hunt" });
             fetchFakeQRs();
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : "Failed to create fake QR code";
@@ -208,11 +209,13 @@ export default function QRCodesPage() {
             const response = await fetch(`/api/admin/qr/token?clue_id=${clue.id}`);
             const qrData = await response.json();
             
+            if (qrData.success && !qrData.exists) throw new Error("Generate the QR archive before previewing this clue.");
             if (!qrData.success) {
                 throw new Error(qrData.message);
             }
             
-            const appUrl = process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
+            const appUrl = configuredAppOrigin(process.env.NEXT_PUBLIC_APP_URL);
+            if (!appUrl) throw new Error("Configure NEXT_PUBLIC_APP_URL to preview QR codes");
             const scanUrl = `${appUrl}/scan?token=${qrData.token}`;
             
             const dataUrl = await QRCodeLib.toDataURL(scanUrl, {
@@ -232,13 +235,14 @@ export default function QRCodesPage() {
             });
         } catch (err) {
             console.error('Preview error:', err);
-            setError('Failed to generate preview');
+            setError((err as Error).message || 'Failed to generate preview');
         }
     };
 
     const previewFakeQR = async (qr: QRCode) => {
         try {
-            const appUrl = process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
+            const appUrl = configuredAppOrigin(process.env.NEXT_PUBLIC_APP_URL);
+            if (!appUrl) throw new Error("Configure NEXT_PUBLIC_APP_URL to preview QR codes");
             const scanUrl = `${appUrl}/scan?token=${qr.qr_token}`;
             
             const dataUrl = await QRCodeLib.toDataURL(scanUrl, {
@@ -258,7 +262,7 @@ export default function QRCodesPage() {
             });
         } catch (err) {
             console.error('Preview error:', err);
-            setError('Failed to generate preview');
+            setError((err as Error).message || 'Failed to generate preview');
         }
     };
 
@@ -410,7 +414,7 @@ export default function QRCodesPage() {
                         <div>
                             <Label className="text-gray-300">Redirect URL</Label>
                             <Input
-                                placeholder="https://..."
+                                placeholder="/hunt or an approved HTTPS URL"
                                 value={fakeForm.redirect_url}
                                 onChange={(e) => setFakeForm({ ...fakeForm, redirect_url: e.target.value })}
                                 className="bg-zinc-900 border-white/10 text-white"
