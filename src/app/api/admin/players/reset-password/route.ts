@@ -1,3 +1,4 @@
+import { validBody, invalidInput } from "@/lib/requests";
 import { and, eq, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -10,7 +11,8 @@ export async function POST(request: NextRequest) {
     const auth = await requireAdmin(request);
     if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const { player_id, new_password } = body;
 
     if (!player_id || typeof new_password !== "string") {

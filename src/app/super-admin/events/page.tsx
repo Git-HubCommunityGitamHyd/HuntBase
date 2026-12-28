@@ -26,6 +26,8 @@ export default function SuperAdminEventsPage() {
             }
         }
         fetchEvents();
+        const timer = setInterval(fetchEvents,10000);
+        return () => clearInterval(timer);
     }, []);
 
     return (
@@ -52,8 +54,10 @@ export default function SuperAdminEventsPage() {
                         <Card key={event.id} className="bg-zinc-900/50 border-white/10">
                             <CardHeader className="flex flex-row items-center justify-between pb-2">
                                 <CardTitle className="text-white flex items-center gap-3">
-                                    {event.name}
-                                    {event.is_active && (
+                                    {event.organization_name} / {event.name}
+                                    {event.expired && <Badge>Expired</Badge>}
+                                    {!event.expired && event.hunt_status === "paused" && <Badge>Paused</Badge>}
+                                    {!event.expired && event.hunt_status === "active" && (
                                         <Badge className="bg-green-500/20 text-green-400 border-green-500/50">
                                             Active
                                         </Badge>

@@ -40,6 +40,7 @@ export default function QRCodesPage() {
     const [events, setEvents] = useState<Event[]>([]);
     const [selectedEvent, setSelectedEvent] = useState<string>("");
     const [clues, setClues] = useState<Clue[]>([]);
+    const [fakeOrigin,setFakeOrigin] = useState<string>();
     const [fakeQRs, setFakeQRs] = useState<QRCode[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [generating, setGenerating] = useState(false);
@@ -95,6 +96,7 @@ export default function QRCodesPage() {
             const response = await fetch(`/api/admin/qr/fake?event_id=${selectedEvent}`);
             const data = await response.json();
             if (data.success) {
+                setFakeOrigin(data.origin);
                 setFakeQRs(data.data || []);
             }
         } catch (err) {
@@ -214,7 +216,7 @@ export default function QRCodesPage() {
                 throw new Error(qrData.message);
             }
             
-            const appUrl = configuredAppOrigin(process.env.NEXT_PUBLIC_APP_URL);
+            const appUrl = configuredAppOrigin(qrData.origin);
             if (!appUrl) throw new Error("Configure NEXT_PUBLIC_APP_URL to preview QR codes");
             const scanUrl = `${appUrl}/scan?token=${qrData.token}`;
             
@@ -241,7 +243,7 @@ export default function QRCodesPage() {
 
     const previewFakeQR = async (qr: QRCode) => {
         try {
-            const appUrl = configuredAppOrigin(process.env.NEXT_PUBLIC_APP_URL);
+            const appUrl = configuredAppOrigin(fakeOrigin);
             if (!appUrl) throw new Error("Configure NEXT_PUBLIC_APP_URL to preview QR codes");
             const scanUrl = `${appUrl}/scan?token=${qr.qr_token}`;
             
@@ -377,6 +379,16 @@ export default function QRCodesPage() {
                                     >
                                         Preview
                                     </Button>
+                                    <Button size="sm" variant="outline" disabled={!!events.find(e => e.id === selectedEvent)?.hunt_started_at}
+                                        onClick={async () => {
+                                            if (!confirm("Invalidate the current QR for this clue? All printed copies will stop working.")) return;
+                                            try {
+                                                const res = await fetch("/api/admin/qr/token",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clue_id:clue.id,confirm:true})});
+                                                const data = await res.json();
+                                                if (!res.ok) throw new Error(data.message || "Rotation denied");
+                                                setSuccess(data.message);
+                                            } catch (err) { setError((err as Error).message); }
+                                        }}>Regenerate</Button>
                                     <svg className="h-5 w-5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
                                     </svg>
@@ -396,7 +408,7 @@ export default function QRCodesPage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                     <p className="text-gray-400 text-sm">
-                        Create fake QR codes that redirect players to any URL (rickrolls, memes, etc.).
+                        Create fake QR codes that redirect players to an approved HTTPS host or local player page.
                         Players who scan these will be added to the &quot;Hall of Shame&quot;!
                     </p>
 
@@ -423,7 +435,7 @@ export default function QRCodesPage() {
                         <div className="flex items-end">
                             <Button
                                 onClick={createFakeQR}
-                                disabled={creatingFake}
+                                disabled={creatingFake || !!events.find(e => e.id === selectedEvent)?.hunt_started_at}
                                 className="bg-red-600 hover:bg-red-700 text-white w-full"
                             >
                                 {creatingFake ? "Creating..." : "Create Fake QR"}
@@ -456,6 +468,7 @@ export default function QRCodesPage() {
                                     <Button
                                         variant="outline"
                                         size="sm"
+                                        disabled={!!events.find(e => e.id === selectedEvent)?.hunt_started_at}
                                         onClick={() => deleteFakeQR(qr.id)}
                                         className="border-red-500/50 text-red-400 hover:bg-red-500/20"
                                     >

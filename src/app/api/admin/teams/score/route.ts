@@ -1,7 +1,9 @@
+import { gameClock } from "@/lib/gameplay/hunt-lifecycle";
+import { validBody, invalidInput } from "@/lib/requests";
 import { eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { events, teams } from "@/db/schema";
+import { events, eventPauses, teams } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth/session";
 
 export async function POST(request: NextRequest) {
@@ -9,7 +11,8 @@ export async function POST(request: NextRequest) {
     const auth = await requireAdmin(request);
     if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const { team_id, adjustment } = body;
 
     if (!team_id || typeof adjustment !== "number") {
@@ -39,6 +42,8 @@ export async function POST(request: NextRequest) {
     const [updated] = await db.transaction(async tx => {
       const [event] = await tx.select().from(events).where(eq(events.id,team.eventId)).for("share");
       if (!event || event.huntStatus === "completed") return [];
+      const intervals = await tx.select().from(eventPauses).where(eq(eventPauses.eventId,event.id));
+      if (gameClock(event,intervals,new Date(),false).state === "stopped") return [];
       return tx
       .update(teams)
       .set({

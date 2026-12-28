@@ -1,3 +1,4 @@
+import { invalidInput, isId } from "@/lib/requests";
 import { asc, and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -17,6 +18,7 @@ export async function GET(request: NextRequest) {
         }
 
         const requestedTeamId = request.nextUrl.searchParams.get("team_id");
+        if (requestedTeamId !== null && !isId(requestedTeamId)) return invalidInput();
         const teamId = requestedTeamId || (session.kind === "player" ? session.teamId : null);
 
         if (!teamId) {

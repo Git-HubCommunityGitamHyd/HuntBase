@@ -1,3 +1,5 @@
+import { checkCollection } from "@/lib/admin/ownership";
+import { invalidInput, isId } from "@/lib/requests";
 import { and, asc, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -11,7 +13,11 @@ export async function GET(request: NextRequest) {
     if (auth instanceof NextResponse) return auth;
 
     const teamId = request.nextUrl.searchParams.get("team_id");
+    if (teamId !== null && !isId(teamId)) return invalidInput();
     const eventId = request.nextUrl.searchParams.get("event_id");
+    if (eventId !== null && !isId(eventId)) return invalidInput();
+    const denied = await checkCollection(auth, eventId, teamId);
+    if (denied) return denied;
     if (!teamId && !eventId) {
       return NextResponse.json({ success: false, message: "team_id or event_id required" }, { status: 400 });
     }

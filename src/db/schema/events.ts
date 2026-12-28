@@ -48,6 +48,7 @@ export const events = pgTable(
       "events_player_limits_check",
       sql`${t.defaultMinPlayers} >= 1 and ${t.defaultMinPlayers} <= ${t.defaultMaxPlayers}`
     ),
+    uniqueIndex("event_name_ci").on(t.organizationId, sql`lower(${t.name})`),
     index("events_organization_idx").on(t.organizationId),
   ]
 );

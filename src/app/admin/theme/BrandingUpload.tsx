@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { assetUrl, imageTypes, maxImageBytes, type AssetType } from "@/lib/branding";
 
-export function BrandingUpload({ kind, saved, onPreview, onSaved }: {
+export function BrandingUpload({ owner, kind, saved, onPreview, onSaved }: {
+  owner?: string;
   kind: AssetType;
   saved: string | null;
   onPreview: (url: string | null) => void;
-  onSaved: (url: string) => void;
+  onSaved: (url: string | null) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
@@ -47,6 +48,7 @@ export function BrandingUpload({ kind, saved, onPreview, onSaved }: {
     setBusy(true);
     setError("");
     const form = new FormData();
+    if (owner) form.set("organization_id",owner);
     form.set("asset_type", kind);
     form.set("file", file);
     try {
@@ -75,6 +77,18 @@ export function BrandingUpload({ kind, saved, onPreview, onSaved }: {
         <Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}>
           {saved ? "Replace" : "Choose"} {kind}
         </Button>
+        {saved && <Button type="button" variant="outline" disabled={busy} onClick={async () => {
+          if (!confirm("Remove the published " + kind + "?")) return;
+          setBusy(true);
+          try {
+            const res = await fetch("/api/admin/upload-asset",{method:"DELETE",headers:{"Content-Type":"application/json"},
+              body:JSON.stringify({asset_type:kind,organization_id:owner})});
+            if (!res.ok) throw new Error();
+            clear();
+            onSaved(null);
+          } catch { setError("Could not remove image. Retry."); }
+          finally { setBusy(false); }
+        }}>Remove {kind}</Button>}
         {file && <>
           <Button type="button" disabled={busy} onClick={upload}>{busy ? "Uploading…" : "Upload " + kind}</Button>
           <Button type="button" variant="ghost" disabled={busy} onClick={clear}>Cancel</Button>

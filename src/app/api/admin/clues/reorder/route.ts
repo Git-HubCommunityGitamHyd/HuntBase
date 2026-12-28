@@ -1,3 +1,4 @@
+import { validBody, invalidInput } from "@/lib/requests";
 import { asc, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -7,7 +8,8 @@ import { requireAdmin } from "@/lib/auth/session";
 export async function POST(request: NextRequest) {
   const auth = await requireAdmin(request);
   if (auth instanceof NextResponse) return auth;
-  const body = await request.json().catch(() => ({}));
+  const body = await request.json().catch(() => null);
+  if (!validBody(body)) return invalidInput();
   if (typeof body.event_id !== "string" || !Array.isArray(body.clue_ids) || !body.clue_ids.every((id: unknown) => typeof id === "string")) return NextResponse.json({ success: false, message: "Event ID and ordered clue IDs are required" }, { status: 400 });
   try {
     const result = await db.transaction(async tx => {

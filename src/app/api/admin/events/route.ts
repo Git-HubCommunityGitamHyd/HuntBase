@@ -1,7 +1,9 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { duplicate, validBody, invalidInput, isId } from "@/lib/requests";
+import { gameClock } from "@/lib/gameplay/hunt-lifecycle";
+import { inArray, and, desc, eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { events, organizations } from "@/db/schema";
+import { events, eventPauses, organizations } from "@/db/schema";
 import { parseEventInput } from "@/lib/admin/event-input";
 import { requireAdmin } from "@/lib/auth/session";
 
@@ -28,12 +30,18 @@ export async function GET(request: NextRequest) {
     if (auth instanceof NextResponse) return auth;
 
     // High-priority Issue 5: Organization isolation
-    const query = db.select().from(events);
+    const query = db.select({event:events,org:organizations.name}).from(events).innerJoin(organizations,eq(events.organizationId,organizations.id));
     const rows = auth.role === "super_admin"
       ? await query.orderBy(desc(events.createdAt))
       : await query.where(eq(events.organizationId, auth.organizationId!)).orderBy(desc(events.createdAt));
 
-    return NextResponse.json({ success: true, data: rows.map(apiEvent) });
+    const pauses = rows.length ? await db.select().from(eventPauses).where(inArray(eventPauses.eventId,rows.map(r => r.event.id))) : [];
+    const now = new Date();
+    return NextResponse.json({ success: true, data: rows.map(({event,org}) => ({
+      ...apiEvent(event), organization_name: org,
+      expired: !!event.huntStartedAt && event.huntStatus !== "completed" &&
+        gameClock(event,pauses.filter(p => p.eventId === event.id),now,false).state === "stopped",
+    })) });
   } catch (error) {
     console.error("Events fetch error:", error);
     return NextResponse.json({ success: false, message: "Failed to fetch events" }, { status: 500 });
@@ -45,7 +53,8 @@ export async function POST(request: NextRequest) {
     const auth = await requireAdmin(request);
     if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const organizationId = auth.role === "super_admin" ? body.organization_id : auth.organizationId;
 
     if (!organizationId) {
@@ -60,11 +69,11 @@ export async function POST(request: NextRequest) {
     const [existing] = await db
       .select({ id: events.id })
       .from(events)
-      .where(and(eq(events.name, values.name), eq(events.organizationId, organizationId)))
+      .where(and(sql`lower(${events.name}) = lower(${values.name})`, eq(events.organizationId, organizationId)))
       .limit(1);
 
     if (existing) {
-      return NextResponse.json({ success: false, message: "An event with this name already exists in this organization" }, { status: 400 });
+      return NextResponse.json({ success: false, message: "An event with this name already exists in this organization" }, { status: 409 });
     }
 
     const [row] = await db.insert(events).values({
@@ -74,6 +83,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, data: apiEvent(row) });
   } catch (error) {
+    if (duplicate(error)) return NextResponse.json({success:false,message:"Event name already in use"},{status:409});
     console.error("Event creation error:", error);
     return NextResponse.json({ success: false, message: "Failed to create event" }, { status: 500 });
   }
@@ -84,7 +94,8 @@ export async function PUT(request: NextRequest) {
     const auth = await requireAdmin(request);
     if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const { id, ...updates } = body;
     if (!id) return NextResponse.json({ success: false, message: "Event ID required" }, { status: 400 });
 
@@ -101,6 +112,7 @@ export async function PUT(request: NextRequest) {
     });
     return NextResponse.json({ success: result.status === 200, message: result.message }, { status: result.status });
   } catch (error) {
+    if (duplicate(error)) return NextResponse.json({success:false,message:"Event name already in use"},{status:409});
     console.error("Event update error:", error);
     return NextResponse.json({ success: false, message: "Failed to update event" }, { status: 500 });
   }
@@ -112,6 +124,7 @@ export async function DELETE(request: NextRequest) {
     if (auth instanceof NextResponse) return auth;
 
     const id = request.nextUrl.searchParams.get("id");
+    if (id !== null && !isId(id)) return invalidInput();
     if (!id) return NextResponse.json({ success: false, message: "Event ID required" }, { status: 400 });
 
     const [existing] = await db.select().from(events).where(eq(events.id, id)).limit(1);

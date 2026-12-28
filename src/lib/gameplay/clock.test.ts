@@ -31,3 +31,11 @@ test("waiting, active, stopped and completed are distinct", () => {
     assert.equal(gameClock({ ...event, huntStatus: "completed" }, [], at(1), false).state, "stopped");
     assert.equal(gameClock(event, [], at(1), true).state, "completed");
 });
+
+test("active, paused and stopped clocks respect the same deadline", () => {
+    assert.equal(gameClock(event,pauses,at(160),false).state,"stopped");
+    assert.equal(validateHuntActiveState(event,pauses,at(160)).allowed,false);
+    assert.equal(gameClock({...event,huntStatus:"paused"},[{pausedAt:at(20)}],at(600),false).remainingMs,0);
+    const ended = {...event,huntEndedAt:at(30),huntStatus:"completed"};
+    assert.equal(gameClock(ended,[],at(900),false).remainingMs,90000);
+});

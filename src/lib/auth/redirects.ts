@@ -1,6 +1,6 @@
 // Only navigate to known application pages after authentication.
-export function safeReturn(value: string | null, admin = false) {
-  const fallback = admin ? "/admin/events" : "/hunt";
+export function safeReturn(value: string | null, admin = false, root = false) {
+  const fallback = admin ? (root ? "/super-admin" : "/admin/events") : "/hunt";
   const url = localPath(value);
   if (!url) return fallback;
   const path = url.split(/[?#]/)[0];
@@ -29,11 +29,19 @@ export function decoyDestination(value: unknown, approvedHosts: string) {
       /[\\\s\u0000-\u001f\u007f]/.test(value) || /%(?![\da-f]{2})/i.test(value)) return null;
   try {
     const url = new URL(value);
-    const hosts = approvedHosts.split(",").map(host => host.trim().toLowerCase());
+    const hosts = approvedHosts.split(",").map(host => host.trim().toLowerCase()).filter(Boolean);
     if (!hosts.every(host => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(host))) return null;
     if (!hosts.includes(url.hostname) || url.username || url.password || url.port) return null;
     return url.href;
   } catch {
     return null;
   }
+}
+
+export function adminReturn(value: string | null, role: string) {
+  const root = role === "super_admin";
+  const path = safeReturn(value,true,root);
+  if (path.startsWith("/super-admin") && !root) return "/admin/events";
+  if (root && path.split(/[?#]/)[0] === "/admin/theme") return "/super-admin/organizations";
+  return path;
 }

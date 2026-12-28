@@ -1,3 +1,5 @@
+import { checkCollection } from "@/lib/admin/ownership";
+import { validBody, invalidInput, isId } from "@/lib/requests";
 import { and, asc, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -21,6 +23,9 @@ export async function GET(request: NextRequest) {
     if (auth instanceof NextResponse) return auth;
 
     const eventId = request.nextUrl.searchParams.get("event_id");
+    if (eventId !== null && !isId(eventId)) return invalidInput();
+    const denied = await checkCollection(auth, eventId);
+    if (denied) return denied;
 
     const query = db
       .select({ clue: clues })
@@ -49,7 +54,9 @@ export async function POST(request: NextRequest) {
     const auth = await requireAdmin(request);
     if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
+    if ([body.location_name,body.hint_text,body.admin_notes].some(v => v != null && typeof v !== "string")) return invalidInput();
     const { event_id, step_number, clue_text, location_name, hint_text, admin_notes } = body;
     if (!event_id || !step_number || !clue_text) {
       return NextResponse.json({ success: false, message: "Missing required fields" }, { status: 400 });
@@ -79,7 +86,8 @@ export async function PUT(request: NextRequest) {
     const auth = await requireAdmin(request);
     if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const { id, ...input } = body;
     if (!id) return NextResponse.json({ success: false, message: "Clue ID required" }, { status: 400 });
 
@@ -101,10 +109,15 @@ export async function PUT(request: NextRequest) {
 
     if (input.step_number !== undefined) return NextResponse.json({ success: false, message: "Use the atomic reorder action to change clue steps" }, { status: 400 });
     const values: Partial<typeof clues.$inferInsert> = {};
-    if (input.clue_text !== undefined) values.clueText = input.clue_text;
+    if ([input.location_name,input.hint_text,input.admin_notes].some(v => v != null && typeof v !== "string")) return invalidInput();
+    if (input.clue_text !== undefined) {
+      if (typeof input.clue_text !== "string" || !input.clue_text.trim()) return invalidInput();
+      values.clueText = input.clue_text.trim();
+    }
     if (input.location_name !== undefined) values.locationName = input.location_name;
     if (input.hint_text !== undefined) values.hintText = input.hint_text;
     if (input.admin_notes !== undefined) values.adminNotes = input.admin_notes;
+    if (!Object.keys(values).length) return invalidInput();
 
     const outcome = await db.transaction(async tx => {
       const [event] = await tx.select().from(events).where(eq(events.id, clueWithEvent.eventId)).limit(1).for("update");
@@ -125,6 +138,7 @@ export async function DELETE(request: NextRequest) {
     if (auth instanceof NextResponse) return auth;
 
     const id = request.nextUrl.searchParams.get("id");
+    if (id !== null && !isId(id)) return invalidInput();
     if (!id) return NextResponse.json({ success: false, message: "Clue ID required" }, { status: 400 });
 
     const [clueWithEvent] = await db

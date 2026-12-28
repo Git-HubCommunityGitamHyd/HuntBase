@@ -1,3 +1,4 @@
+import { invalidInput, isId } from "@/lib/requests";
 import { asc, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -10,6 +11,7 @@ export async function GET(request: NextRequest) {
     if (auth instanceof NextResponse) return auth;
 
     const eventId = request.nextUrl.searchParams.get("event_id");
+    if (eventId !== null && !isId(eventId)) return invalidInput();
     if (!eventId) return NextResponse.json({ success: false, message: "Event ID is required" }, { status: 400 });
 
     const [event] = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
@@ -33,7 +35,7 @@ export async function GET(request: NextRequest) {
       .where(eq(teams.eventId, eventId))
       .orderBy(asc(teamMembers.createdAt));
 
-    const csvEscape = (value: string) => `"${value.replaceAll('"', '""')}"`;
+    const csvEscape = (value: string) => `"${value.replace(/^(?=\s*[=+@-]|[\t\r\n])/, "'").replaceAll('"', '""')}"`;
     const rows = [
       ["Team Name", "Player Name", "Username", "Registered At"],
       ...players.map((p) => [

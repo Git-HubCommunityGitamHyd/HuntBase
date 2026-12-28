@@ -54,6 +54,7 @@ export const qrCodes = pgTable(
       "qr_codes_kind_check",
       sql`(${t.isFake} and ${t.clueId} is null) or (not ${t.isFake} and ${t.clueId} is not null)`
     ),
+    uniqueIndex("real_qr_unique").on(t.eventId, t.clueId).where(sql`not ${t.isFake}`),
     index("qr_codes_event_idx").on(t.eventId),
     index("qr_codes_clue_idx").on(t.clueId),
   ]

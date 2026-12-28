@@ -8,6 +8,10 @@ import { useTheme } from "@/contexts/ThemeContext";
 export function BrandImage({ src, kind, fallback = null }: {
   src?: string | null; kind: AssetType; fallback?: ReactNode;
 }) {
+  return <RecoverableImage key={src} src={src} kind={kind} fallback={fallback} />;
+}
+
+function RecoverableImage({src,kind,fallback}: {src?:string|null,kind:AssetType,fallback:ReactNode}) {
   const [failed, setFailed] = useState<string>();
   if (!src || src === failed) return fallback;
   const logo = kind === "logo";

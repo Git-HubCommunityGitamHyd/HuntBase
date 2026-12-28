@@ -29,3 +29,15 @@ export async function sendOtpEmail(to: string, otp: string): Promise<void> {
   });
   if (!res.ok) throw new Error(`Email provider returned ${res.status}`);
 }
+
+export async function sendSetupEmail(to: string, link: string) {
+  const {RESEND_API_KEY, EMAIL_FROM} = process.env;
+  if (!RESEND_API_KEY || !EMAIL_FROM) throw new Error("Mail unavailable");
+  const response = await fetch("https://api.resend.com/emails", {
+    method:"POST", signal:AbortSignal.timeout(10000),
+    headers:{Authorization:`Bearer ${RESEND_API_KEY}`, "Content-Type":"application/json"},
+    body:JSON.stringify({from:EMAIL_FROM,to:[to],subject:"Set up your HuntBase administrator account",
+      text:`Choose your password using this single-use link within 30 minutes. If unexpected, ignore this message.\n${link}`}),
+  });
+  if (!response.ok) throw new Error("Mail unavailable");
+}

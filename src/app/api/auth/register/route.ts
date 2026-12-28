@@ -1,3 +1,4 @@
+import { validBody, invalidInput } from "@/lib/requests";
 import { and, count, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -8,7 +9,8 @@ import { isUniqueViolation } from "@/lib/db-errors";
 // POST - Register a new player
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const { team_id, player_name, username, password } = body;
 
     if (!team_id || !player_name || !username || !password) {

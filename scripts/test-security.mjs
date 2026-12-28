@@ -26,8 +26,16 @@ async function call(path, body, cookie = "", status = 200, method = body ? "POST
     return { data: await response.json(), cookie: response.headers.get("set-cookie")?.split(";")[0] };
 }
 async function verify(tx) {
-    const [target] = (await tx.execute(sql.raw("select current_setting('neon.project_id') project, current_setting('neon.branch_id') branch, current_database() db"))).rows;
-    assert.deepEqual(target, { project: "icy-salad-88036237", branch: "br-plain-cloud-a766q7cy", db: "neondb" });
+    if (process.env.HUNTBASE_LOCAL_TEST === "1") {
+        const url = new URL(process.env.DATABASE_URL);
+        assert.equal(url.hostname, "127.0.0.1");
+        assert.equal(url.pathname, "/review2");
+        const [local] = (await tx.execute(sql.raw("select current_database() db, host(inet_server_addr()) host"))).rows;
+        assert.deepEqual(local, {db:"review2",host:"127.0.0.1"});
+    } else {
+        const [target] = (await tx.execute(sql.raw("select current_setting('neon.project_id') project, current_setting('neon.branch_id') branch, current_database() db"))).rows;
+        assert.deepEqual(target, { project: "icy-salad-88036237", branch: "br-plain-cloud-a766q7cy", db: "neondb" });
+    }
     process.env.NODE_ENV = "development";
     process.env.OTP_SECRET = id();
     process.env.GITAM_EMAIL_DOMAIN = "student.gitam.edu";
@@ -175,8 +183,9 @@ async function verify(tx) {
     await q("update team_members set team_id='" + two.id + "' where id='" + member.id + "'");
     assert.equal((await call('auth/player', undefined, player)).data.team.id, two.id);
     await teamRead(one, player, 403);
-    await call('admin/qr/fake', { event_id: eventId, label: 'Decoy', redirect_url: 'javascript:alert(1)' }, admin, 400);
-    await call('admin/qr/fake', { event_id: eventId, label: 'Decoy', redirect_url: '/hunt' }, admin);
+    await call('admin/qr/fake', { event_id: eventId, label: 'Decoy', redirect_url: 'javascript:alert(1)' }, admin, 409);
+    await call('admin/qr/fake', { event_id: event.id, label: 'Decoy', redirect_url: 'javascript:alert(1)' }, admin, 400);
+    await call('admin/qr/fake', { event_id: eventId, label: 'Decoy', redirect_url: '/hunt' }, admin, 409);
     await call('admin/qr/fake', { event_id: otherId, label: 'Decoy', redirect_url: '/hunt' }, admin, 403);
     const another = await insert(teamMembers, { teamId: three.id, playerName: "Other", username: "other" + id().slice(0, 8), passwordHash });
     const unrelated = (await call("auth/login", { username: another.username, password })).cookie;

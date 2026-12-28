@@ -11,7 +11,7 @@ export async function GET() {
     const availableTeams = await db
       .select({
         id: teams.id,
-        team_name: teams.teamName,
+        team_name: teams.teamName, event_name: events.name, organization_name: organizations.name,
         current_members: count(teamMembers.id),
         max_players: teams.maxPlayers,
         theme: themeFields,
@@ -24,14 +24,14 @@ export async function GET() {
       .leftJoin(teamMembers, eq(teamMembers.teamId, teams.id))
       .leftJoin(themeConfigs, eq(themeConfigs.organizationId, teams.organizationId))
       .where(and(eq(events.isActive, true), isNull(events.huntStartedAt), eq(teams.registrationStatus, "open")))
-      .groupBy(teams.id, themeConfigs.id, organizations.id)
+      .groupBy(events.id, teams.id, themeConfigs.id, organizations.id)
       .having(lt(count(teamMembers.id), teams.maxPlayers));
 
     const brands = await resolveBranding(availableTeams);
     return NextResponse.json({
       success: true,
-      data: availableTeams.map(({ id, team_name, current_members, max_players, theme }, i) => ({
-        id, team_name, current_members, max_players, theme: playerTheme(theme), branding: brands[i],
+      data: availableTeams.map(({ id, team_name, event_name, organization_name, current_members, max_players, theme }, i) => ({
+        id, team_name, event_name, organization_name, current_members, max_players, theme: playerTheme(theme), branding: brands[i],
       })),
     });
   } catch (error) {

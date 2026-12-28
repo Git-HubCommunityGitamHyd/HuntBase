@@ -1,3 +1,4 @@
+import { invalidInput, isId } from "@/lib/requests";
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -10,6 +11,7 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     if (auth instanceof NextResponse) return auth;
 
     const { id } = await params;
+    if (!isId(id)) return invalidInput();
     if (!id) return NextResponse.json({ success: false, message: "Player ID required" }, { status: 400 });
 
     const [player] = await db
@@ -31,7 +33,9 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     }
 
     const result = await db.transaction(async tx => {
-      const [team] = await tx.select().from(teams).where(eq(teams.id, (await tx.select({ teamId: teamMembers.teamId }).from(teamMembers).where(eq(teamMembers.id, id)).limit(1))[0]?.teamId)).limit(1);
+      const [member] = await tx.select({ teamId: teamMembers.teamId }).from(teamMembers).where(eq(teamMembers.id, id)).limit(1);
+      if (!member) return false;
+      const [team] = await tx.select().from(teams).where(eq(teams.id, member.teamId)).limit(1);
       if (!team) return false;
       const [event] = await tx.select().from(events).where(eq(events.id, team.eventId)).limit(1).for("update");
       if (!event || event.huntStartedAt) return false;
@@ -42,7 +46,7 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
       if (locked.registrationStatus === "full") await tx.update(teams).set({registrationStatus:"open"}).where(eq(teams.id,team.id));
       return true;
     });
-    return NextResponse.json({ success: result, message: result ? "Player deleted" : "Membership is locked after hunt initialization" }, { status: result ? 200 : 409 });
+    return NextResponse.json({ success: result, message: result ? "Player deleted" : "Membership changed or hunt initialized. Refresh the roster." }, { status: result ? 200 : 409 });
   } catch (error) {
     console.error("Player delete error:", error);
     return NextResponse.json({ success: false, message: "Failed to delete player" }, { status: 500 });

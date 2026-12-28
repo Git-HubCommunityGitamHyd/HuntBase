@@ -1,4 +1,5 @@
 import {
+  integer,
   pgTable,
   uuid,
   text,
@@ -43,6 +44,9 @@ export const hostUsers = pgTable(
   },
   (t) => [
     check("host_users_role_check", sql`${t.role} in ('super_admin', 'club_admin')`),
+    check("club_admin_org", sql`${t.role} <> 'club_admin' or ${t.organizationId} is not null`),
+    uniqueIndex("host_email_ci").on(sql`lower(${t.email})`),
+    uniqueIndex("host_username_ci").on(sql`lower(${t.username})`),
     index("host_users_organization_idx").on(t.organizationId),
   ]
 );
@@ -64,6 +68,7 @@ export const themeConfigs = pgTable(
     textColor: text("text_color").notNull().default("#fafafa"),
     borderRadius: text("border_radius").notNull().default("0.5rem"),
     fontFamily: text("font_family").notNull().default("Inter"),
+    // Legacy columns retained for migration safety. Never read into the theme or written by the editor.
     bannerUrl: text("banner_url"),
     customCss: text("custom_css"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -72,7 +77,7 @@ export const themeConfigs = pgTable(
   (t) => [
     check(
       "theme_configs_preset_check",
-      sql`${t.presetId} in ('cyber-matrix', 'neon-kahoot', 'parchment-quest', 'arcade-80s', 'minimalist-mono', 'custom')`
+      sql`${t.presetId} in ('cyber-matrix', 'neon-pulse', 'parchment-quest', 'arcade-80s', 'minimalist-mono', 'custom')`
     ),
   ]
 );
@@ -93,3 +98,9 @@ export const passwordResetTokens = pgTable(
   (t) => [uniqueIndex("password_reset_tokens_hash_idx").on(t.tokenHash)]
 );
 
+
+export const authLimits = pgTable("auth_limits", {
+  bucket: text("bucket").primaryKey(),
+  attempts: integer("attempts").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, t => [index("auth_limits_expiry").on(t.expiresAt)]);

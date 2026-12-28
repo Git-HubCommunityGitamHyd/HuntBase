@@ -236,7 +236,7 @@ export default function MonitorPage() {
                     <p className="text-gray-400 mt-1">Real-time team progress tracking</p>
                 </div>
 
-                {(clockState === "active" || clockState === "paused") && (
+                {activeEvent?.hunt_started_at && activeEvent.hunt_status !== "completed" && (
                     <Button variant="destructive" onClick={endEvent} disabled={isEndingEvent}>
                         {isEndingEvent ? "Ending..." : "End Event"}
                     </Button>
@@ -258,7 +258,7 @@ export default function MonitorPage() {
                     <SelectContent className="bg-zinc-900 border-white/10">
                         {events.map((event) => (
                             <SelectItem key={event.id} value={event.id} className="text-white hover:bg-slate-700">
-                                {event.name} {event.is_active && "🟢"}
+                                {event.organization_name} / {event.name} {!event.expired && event.is_active && "🟢"}
                             </SelectItem>
                         ))}
                     </SelectContent>

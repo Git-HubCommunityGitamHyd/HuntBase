@@ -183,7 +183,7 @@ export default function CluesPage() {
             hint_text: clue.hint_text || "",
             admin_notes: clue.admin_notes || "",
         });
-        setIsDialogOpen(true);
+        setError(""); setIsDialogOpen(true);
     };
 
     if (isLoading) {
@@ -204,7 +204,7 @@ export default function CluesPage() {
                 </div>
 
                 <Dialog open={isDialogOpen} onOpenChange={(open) => {
-                    setIsDialogOpen(open);
+                    setError(""); setIsDialogOpen(open);
                     if (!open) {
                         setEditingClue(null);
                         setFormData({ clue_text: "", location_name: "", hint_text: "", admin_notes: "" });

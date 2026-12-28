@@ -1,3 +1,5 @@
+import { throttle } from "@/lib/auth/limits";
+import { validBody, invalidInput } from "@/lib/requests";
 import { and, eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -7,7 +9,8 @@ import { verifyPasswordAndUpgrade } from "@/lib/auth/password";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
 
@@ -18,6 +21,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const blocked = await throttle(request,"login",username);
+    if (blocked) return blocked;
     const [record] = await db
       .select({
         id: teamMembers.id,
@@ -70,7 +75,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!record.eventIsActive && !(record.huntStatus === "completed" && record.huntFinishedAt)) {
+    if (!record.eventIsActive && record.huntStatus !== "completed") {
       return NextResponse.json(
         { success: false, message: `The event "${record.eventName}" is not currently active` },
         { status: 403 }

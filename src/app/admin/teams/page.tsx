@@ -283,13 +283,13 @@ export default function TeamsPage() {
     const openMoveDialog = (player: TeamMember) => {
         setSelectedPlayer(player);
         setTargetTeamId("");
-        setIsMoveDialogOpen(true);
+        setError(""); setIsMoveDialogOpen(true);
     };
 
     const openResetDialog = (player: TeamMember) => {
         setResetPlayer(player);
         setNewPassword("");
-        setIsResetDialogOpen(true);
+        setError(""); setIsResetDialogOpen(true);
     };
 
     const resetPassword = async () => {
@@ -347,7 +347,7 @@ export default function TeamsPage() {
             </div>
 
             {/* Alerts */}
-            {error && (
+            {error && !isCreateDialogOpen && !isMoveDialogOpen && !isResetDialogOpen && (
                 <Alert variant="destructive">
                     <AlertDescription>{error}</AlertDescription>
                 </Alert>
@@ -385,7 +385,15 @@ export default function TeamsPage() {
                     📥 Export Players CSV
                 </Button>
 
-                <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
+                <Dialog open={isCreateDialogOpen} onOpenChange={open => {
+                    setError("");
+                    if (open) {
+                        const selected = events.find(e => e.id === selectedEvent);
+                        setMinPlayers(selected?.default_min_players ?? 2);
+                        setMaxPlayers(selected?.default_max_players ?? 4);
+                    }
+                    setIsCreateDialogOpen(open);
+                }}>
                     <DialogTrigger asChild>
                         <Button className="bg-white hover:bg-gray-200 text-black" disabled={!selectedEvent || !!events.find(e => e.id === selectedEvent)?.hunt_started_at}>
                             + Create Team
@@ -395,6 +403,7 @@ export default function TeamsPage() {
                         <DialogHeader>
                             <DialogTitle className="text-white">Create New Team</DialogTitle>
                         </DialogHeader>
+                    {error && <p role="alert" className="text-red-300">{error}</p>}
                         <div className="space-y-4 pt-4">
                             <div className="space-y-2">
                                 <Label className="text-gray-300">Team Name</Label>
@@ -465,13 +474,14 @@ export default function TeamsPage() {
                         <Card key={team.id} className="bg-zinc-900/50 border-white/10">
                             <CardHeader className="pb-2">
                                 <div className="flex items-center justify-between">
-                                    <div className="flex items-center gap-3">
-                                        <CardTitle className="text-white text-lg">{team.team_name}</CardTitle>
+                                    <div className="flex flex-wrap min-w-0 items-center gap-3">
+                                        <CardTitle className="text-white text-lg [overflow-wrap:anywhere]">{team.team_name}</CardTitle>
                                         <Badge className="bg-white/10 text-gray-300 border-white/20">
                                             {team.members?.length || 0}/{team.max_players || 2} players
                                         </Badge>
+                                        <Badge>{(team.members?.length ?? 0) < (team.min_players ?? 2) ? `Needs ${team.min_players ?? 2} players minimum` : "Ready"}</Badge>
                                         <Badge>{team.registration_status || "pending"}</Badge>
-                                        <Button size="sm" disabled={statusBusy === team.id || !!events.find(e => e.id === selectedEvent)?.hunt_started_at} onClick={() => changeRegistration(team, team.registration_status === "open" ? "closed" : "open")}>{team.registration_status === "open" ? "Close registration" : "Open registration"}</Button>
+                                        <Button size="sm" disabled={team.registration_status === "full" || (team.members?.length ?? 0) >= (team.max_players ?? 2) || statusBusy === team.id || !!events.find(e => e.id === selectedEvent)?.hunt_started_at} onClick={() => changeRegistration(team, team.registration_status === "open" ? "closed" : "open")}>{team.registration_status === "open" ? "Close registration" : "Open registration"}</Button>
                                         {team.is_disqualified && (
                                             <Badge variant="destructive">Disqualified</Badge>
                                         )}
@@ -567,11 +577,12 @@ export default function TeamsPage() {
             </div>
 
             {/* Move Player Dialog */}
-            <Dialog open={isMoveDialogOpen} onOpenChange={setIsMoveDialogOpen}>
+            <Dialog open={isMoveDialogOpen} onOpenChange={open => { setError(""); setIsMoveDialogOpen(open); }}>
                 <DialogContent className="bg-zinc-900 border-white/10">
                     <DialogHeader>
                         <DialogTitle className="text-white">Move Player</DialogTitle>
                     </DialogHeader>
+                    {error && <p role="alert" className="text-red-300">{error}</p>}
                     <div className="space-y-4 pt-4">
                         <p className="text-gray-400">
                             Move <span className="text-white font-medium">{selectedPlayer?.player_name}</span> to a different team:
@@ -595,7 +606,7 @@ export default function TeamsPage() {
                         <div className="flex gap-2">
                             <Button
                                 variant="ghost"
-                                onClick={() => setIsMoveDialogOpen(false)}
+                                onClick={() => { setError(""); setIsMoveDialogOpen(false); }}
                                 className="flex-1"
                             >
                                 Cancel
@@ -613,11 +624,12 @@ export default function TeamsPage() {
             </Dialog>
 
             {/* Reset Password Dialog */}
-            <Dialog open={isResetDialogOpen} onOpenChange={setIsResetDialogOpen}>
+            <Dialog open={isResetDialogOpen} onOpenChange={open => { setError(""); setIsResetDialogOpen(open); }}>
                 <DialogContent className="bg-zinc-900 border-white/10">
                     <DialogHeader>
                         <DialogTitle className="text-white">🔑 Reset Password</DialogTitle>
                     </DialogHeader>
+                    {error && <p role="alert" className="text-red-300">{error}</p>}
                     <div className="space-y-4 pt-4">
                         <p className="text-gray-400">
                             Reset password for <span className="text-white font-medium">{resetPlayer?.player_name}</span> (@{resetPlayer?.username})
@@ -635,7 +647,7 @@ export default function TeamsPage() {
                         <div className="flex gap-2">
                             <Button
                                 variant="ghost"
-                                onClick={() => setIsResetDialogOpen(false)}
+                                onClick={() => { setError(""); setIsResetDialogOpen(false); }}
                                 className="flex-1"
                             >
                                 Cancel

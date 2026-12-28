@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ const navItems = [
     { href: "/super-admin", label: "Overview", icon: "📊" },
     { href: "/super-admin/organizations", label: "Organizations", icon: "🏢" },
     { href: "/super-admin/events", label: "All Events", icon: "📅" },
-    { href: "/super-admin/admins", label: "Club Admins", icon: "🛡️" },
+    { href: "/super-admin/admins", label: "Administrators", icon: "🛡️" },
     { href: "/super-admin/monitor", label: "Platform Monitor", icon: "📡" },
 ];
 
@@ -19,47 +19,24 @@ export default function SuperAdminLayout({ children }: { children: React.ReactNo
     const [admin, setAdmin] = useState<{ username: string; role: string } | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-    const isMountedRef = useRef(true);
-
+    const [offline,setOffline] = useState(false);
     useEffect(() => {
-        isMountedRef.current = true;
+        let live = true;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-
-        async function verifySuperAdmin() {
-            try {
-                const res = await fetch("/api/auth/me", { signal: controller.signal });
-                if (!isMountedRef.current) return;
-
-                if (res.ok) {
-                    const data = await res.json();
-                    if (!isMountedRef.current) return;
-                    if (data?.success && data?.admin && data.admin.role === "super_admin") {
-                        setAdmin(data.admin);
-                        setIsLoading(false);
-                        return;
-                    }
-                }
-                setIsLoading(false);
-                router.replace(`/admin-login?redirect=${encodeURIComponent(pathname + location.search)}`);
-            } catch {
-                if (!isMountedRef.current) return;
-                setIsLoading(false);
-                router.replace(`/admin-login?redirect=${encodeURIComponent(pathname + location.search)}`);
-            } finally {
-                if (isMountedRef.current) {
-                    clearTimeout(timeoutId);
-                }
-            }
-        }
-
-        verifySuperAdmin();
-
-        return () => {
-            isMountedRef.current = false;
-            controller.abort();
-            clearTimeout(timeoutId);
-        };
+        const timer = setTimeout(() => controller.abort(), 15000);
+        fetch("/api/auth/me", {signal:controller.signal,cache:"no-store"}).then(async res => {
+            if (!live) return;
+            if (res.status === 401) return router.replace(`/admin-login?redirect=${encodeURIComponent(pathname + location.search)}`);
+            if (!res.ok) throw new Error();
+            const {admin} = await res.json();
+            if (!live) return;
+            if (!admin) return router.replace("/admin-login");
+            if (pathname.startsWith("/super-admin") && admin.role !== "super_admin") return router.replace("/admin/events");
+            if (pathname === "/admin/theme" && admin.role === "super_admin") return router.replace("/super-admin/organizations");
+            setAdmin(admin);
+            setIsLoading(false);
+        }).catch(() => { if (live) setOffline(true); }).finally(() => clearTimeout(timer));
+        return () => {live = false; controller.abort(); clearTimeout(timer);};
     }, [router, pathname]);
 
     const handleLogout = async () => {
@@ -72,6 +49,7 @@ export default function SuperAdminLayout({ children }: { children: React.ReactNo
         }
     };
 
+    if (offline) return <div role="alert">Unable to verify session. <Button onClick={() => location.reload()}>Retry</Button></div>;
     if (isLoading) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-black">
@@ -118,7 +96,7 @@ export default function SuperAdminLayout({ children }: { children: React.ReactNo
                 </div>
 
                 <nav className="p-4 space-y-1">
-                    {navItems.map((item) => (
+                    {navItems.filter(item => item.href !== "/admin/theme" || admin.role === "club_admin").map((item) => (
                         <Link
                             key={item.href}
                             href={item.href}

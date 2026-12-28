@@ -77,6 +77,8 @@ export interface Event {
   hunt_duration_minutes?: number;
   hint_delay_minutes?: number;
   hunt_status?: HuntStatus;
+  expired?: boolean;
+  organization_name?: string;
   default_min_players?: number;
   default_max_players?: number;
 }

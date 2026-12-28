@@ -1,3 +1,4 @@
+import { validBody, invalidInput } from "@/lib/requests";
 import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -9,7 +10,8 @@ export async function POST(request: NextRequest) {
     const auth = await requireAdmin(request);
     if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const { event_id, count: teamCount } = body;
     if (!event_id || !teamCount) return NextResponse.json({ success: false, message: "Event ID and count are required" }, { status: 400 });
     if (!Number.isInteger(teamCount) || teamCount < 1 || teamCount > 100) return NextResponse.json({ success: false, message: "Count must be between 1 and 100" }, { status: 400 });
@@ -36,6 +38,7 @@ export async function POST(request: NextRequest) {
         return {
           organizationId: event.organizationId,
           eventId: event.id,
+          registrationStatus: "pending",
           teamName: `Team ${number++}`,
           minPlayers: event.defaultMinPlayers,
           maxPlayers: event.defaultMaxPlayers,

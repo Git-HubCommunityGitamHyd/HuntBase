@@ -41,7 +41,7 @@ export async function handleTheme(
     if (!isTheme(theme)) return failure(400, "Invalid theme settings.");
 
     const values = {
-      presetId: theme.preset_id === "neon-pulse" ? "neon-kahoot" : theme.preset_id,
+      presetId: theme.preset_id,
       primaryColor: theme.primary_color,
       secondaryColor: theme.secondary_color,
       accentColor: theme.accent_color,

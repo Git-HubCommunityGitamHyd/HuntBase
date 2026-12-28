@@ -1,7 +1,8 @@
+import { validBody, invalidInput } from "@/lib/requests";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { events, teams, clues, teamClueOrder, scans, fakeQrScans } from "@/db/schema";
-import { eq, asc, inArray } from "drizzle-orm";
+import { events, teams, clues, teamClueOrder, scans, fakeQrScans, qrCodes, teamMembers } from "@/db/schema";
+import { eq, asc, inArray, count, and } from "drizzle-orm";
 import { generateRoundRobinClueOrders } from "@/lib/gameplay/clue-order";
 import { requireAdmin } from "@/lib/auth/session";
 
@@ -11,7 +12,8 @@ export async function POST(request: NextRequest) {
         const auth = await requireAdmin(request);
         if (auth instanceof NextResponse) return auth;
 
-        const body = await request.json().catch(() => ({}));
+        const body = await request.json().catch(() => null);
+        if (!validBody(body)) return invalidInput();
         const { event_id } = body;
 
         if (!event_id) {
@@ -54,7 +56,7 @@ export async function POST(request: NextRequest) {
 
             // Fetch competing teams for this event
             const competingTeams = await tx
-                .select({ id: teams.id, teamName: teams.teamName })
+                .select({ id: teams.id, teamName: teams.teamName, min: teams.minPlayers, max: teams.maxPlayers })
                 .from(teams)
                 .where(eq(teams.eventId, event_id))
                 .orderBy(asc(teams.createdAt), asc(teams.id));
@@ -75,6 +77,16 @@ export async function POST(request: NextRequest) {
 
             if (!competingTeams.length || Date.now() < event.startTime.getTime() || Date.now() >= event.endTime.getTime())
                 return {status:409,data:{success:false,message:"Add teams and start within the event window."}};
+            const codes = await tx.select({ clue: qrCodes.clueId, token: qrCodes.qrToken }).from(qrCodes)
+                .where(and(eq(qrCodes.eventId,event.id),eq(qrCodes.isFake,false)));
+            const ready = new Set(codes.filter(q => q.token.trim() && q.token.length <= 100).map(q => q.clue));
+            if (eventClues.some(c => !ready.has(c.id)))
+                return {status:409,data:{success:false,message:"Open QR Codes and generate the ZIP for all clues before starting."}};
+            const counts = await tx.select({ team: teamMembers.teamId, total: count() }).from(teamMembers)
+                .where(inArray(teamMembers.teamId,competingTeams.map(t => t.id))).groupBy(teamMembers.teamId);
+            const sizes = new Map(counts.map(row => [row.team,row.total]));
+            const invalid = competingTeams.filter(t => (sizes.get(t.id) ?? 0) < t.min || (sizes.get(t.id) ?? 0) > t.max);
+            if (invalid.length) return {status:409,data:{success:false,message:"Check membership in Teams: " + invalid.map(t => `${t.teamName} has ${sizes.get(t.id) ?? 0}, needs ${t.min}-${t.max}`).join(", ")}};
             if ((await tx.select().from(scans).where(eq(scans.eventId,event.id)).limit(1)).length ||
                 (await tx.select().from(fakeQrScans).where(eq(fakeQrScans.eventId,event.id)).limit(1)).length)
                 return {status:409,data:{success:false,message:"This hunt already has scan history."}};
@@ -82,7 +94,7 @@ export async function POST(request: NextRequest) {
                 const teamIds = competingTeams.map((t) => t.id);
                 const clueIds = eventClues.map((c) => c.id);
 
-                // Purge prior orders and scans atomically
+                // Rebuild assignments only after all readiness checks pass
                 await tx
                     .delete(teamClueOrder)
                     .where(inArray(teamClueOrder.teamId, teamIds));
@@ -104,6 +116,7 @@ export async function POST(request: NextRequest) {
                 await tx
                     .update(teams)
                     .set({
+                        registrationStatus: "closed",
                         score: 0,
                         currentStep: 0,
                         huntFinishedAt: null,

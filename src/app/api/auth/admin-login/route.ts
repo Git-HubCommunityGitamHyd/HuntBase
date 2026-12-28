@@ -1,3 +1,5 @@
+import { throttle } from "@/lib/auth/limits";
+import { validBody, invalidInput } from "@/lib/requests";
 import { eq, or, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -7,7 +9,8 @@ import { verifyPasswordAndUpgrade } from "@/lib/auth/password";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
 
@@ -19,6 +22,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const blocked = await throttle(request,"admin-login",username);
+    if (blocked) return blocked;
     const [hostUser] = await db.select().from(hostUsers)
       .where(or(eq(sql`lower(${hostUsers.username})`, username), eq(sql`lower(${hostUsers.email})`, username)))
       .limit(1);
@@ -38,15 +43,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    try {
-      await db.update(hostUsers).set({
-        lastLoginAt: new Date(),
-        ...(check.upgradedHash ? { passwordHash: check.upgradedHash } : {}),
-      }).where(eq(hostUsers.id, hostUser.id));
-    } catch {
-      console.error("Admin profile update unavailable");
-    }
-
     let organization = null;
     if (hostUser.organizationId) {
       try {
@@ -61,7 +57,17 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const sessionToken = await createSession({ hostUserId: hostUser.id });
+    if (hostUser.role === "club_admin" && !organization)
+      return NextResponse.json({success:false,message:"Contact a superadmin for organization access"},{status:403});
+    const sessionToken = await db.transaction(async tx => {
+      const [current] = await tx.select().from(hostUsers).where(eq(hostUsers.id,hostUser.id)).for("update");
+      if (!current?.isActive || current.passwordHash !== hostUser.passwordHash || current.role !== hostUser.role ||
+          current.organizationId !== hostUser.organizationId) return null;
+      await tx.update(hostUsers).set({lastLoginAt:new Date(),passwordHash:check.upgradedHash ?? current.passwordHash})
+        .where(eq(hostUsers.id,current.id));
+      return createSession({hostUserId:current.id},tx);
+    });
+    if (!sessionToken) return NextResponse.json({success:false},{status:403});
     const response = NextResponse.json({
       success: true,
       message: "Admin login successful",

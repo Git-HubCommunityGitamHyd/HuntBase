@@ -1,3 +1,4 @@
+import { validBody, invalidInput } from "@/lib/requests";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { events, eventPauses } from "@/db/schema";
@@ -10,7 +11,8 @@ export async function POST(request: NextRequest) {
         const auth = await requireAdmin(request);
         if (auth instanceof NextResponse) return auth;
 
-        const body = await request.json().catch(() => ({}));
+        const body = await request.json().catch(() => null);
+        if (!validBody(body)) return invalidInput();
         const { event_id } = body;
 
         if (!event_id) {

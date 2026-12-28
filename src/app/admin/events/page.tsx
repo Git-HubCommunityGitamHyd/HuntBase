@@ -54,7 +54,7 @@ export default function EventsPage() {
         end_date: "",
         end_hour: "17",
         end_minute: "00",
-        hunt_duration_minutes: "60",
+        hunt_duration_minutes: "60", default_min_players: "2", default_max_players: "4",
         hint_delay_minutes: "5",
     });
     const [error, setError] = useState("");
@@ -76,6 +76,7 @@ export default function EventsPage() {
 
     useEffect(() => {
         fetchEvents();
+        const timer = setInterval(fetchEvents, 10000);
         fetch("/api/auth/me").then(r => r.json()).then(result => {
             if (result.admin?.role !== "super_admin") return;
             setIsSuperAdmin(true);
@@ -84,6 +85,7 @@ export default function EventsPage() {
                 else setError(orgs.message || "Could not load organizations");
             });
         }).catch(() => setError("Could not load organizations. Refresh to retry.")).finally(() => setCheckingScope(false));
+        return () => clearInterval(timer);
     }, []);
 
     const parseDateTimeToForm = (dateStr: string) => {
@@ -111,9 +113,10 @@ export default function EventsPage() {
 
     // Calculate end date/time based on start and duration
     const calculateEndDateTime = (startDate: string, startHour: string, startMinute: string, durationMinutes: string) => {
-        if (!startDate || !durationMinutes) return null;
+        if (!startDate || !Number.isInteger(Number(durationMinutes)) || Number(durationMinutes)<1 || Number(durationMinutes)>10080) return null;
         const start = new Date(`${startDate}T${startHour}:${startMinute}:00`);
-        const end = new Date(start.getTime() + parseInt(durationMinutes) * 60 * 1000);
+        const end = new Date(start.getTime() + Number(durationMinutes) * 60 * 1000);
+        if (!Number.isFinite(+end)) return null;
         return {
             date: `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`,
             hour: String(end.getHours()).padStart(2, "0"),
@@ -174,7 +177,9 @@ export default function EventsPage() {
                         name: formData.name,
                         start_time: startTime,
                         end_time: endTime,
-                        hunt_duration_minutes: parseInt(formData.hunt_duration_minutes),
+                        default_min_players: Number(formData.default_min_players),
+                        default_max_players: Number(formData.default_max_players),
+                        hunt_duration_minutes: Number(formData.hunt_duration_minutes),
                         hint_delay_minutes: parseInt(formData.hint_delay_minutes),
                     }),
                 });
@@ -195,7 +200,9 @@ export default function EventsPage() {
                         name: formData.name,
                         start_time: startTime,
                         end_time: endTime,
-                        hunt_duration_minutes: parseInt(formData.hunt_duration_minutes),
+                        default_min_players: Number(formData.default_min_players),
+                        default_max_players: Number(formData.default_max_players),
+                        hunt_duration_minutes: Number(formData.hunt_duration_minutes),
                         hint_delay_minutes: parseInt(formData.hint_delay_minutes),
                     }),
                 });
@@ -230,7 +237,7 @@ export default function EventsPage() {
             end_date: "",
             end_hour: "17",
             end_minute: "00",
-            hunt_duration_minutes: "60",
+            hunt_duration_minutes: "60", default_min_players: "2", default_max_players: "4",
             hint_delay_minutes: "5",
         });
         setEditingEvent(null);
@@ -251,14 +258,17 @@ export default function EventsPage() {
             end_date: end.date,
             end_hour: end.hour,
             end_minute: end.minute,
+            default_min_players: String(event.default_min_players ?? 2), default_max_players: String(event.default_max_players ?? 4),
             hunt_duration_minutes: String(event.hunt_duration_minutes || 60),
             hint_delay_minutes: String(event.hint_delay_minutes ?? 5),
         });
+        setError("");
         setIsDialogOpen(true);
     };
 
     const openCreateDialog = () => {
         resetForm();
+        setError("");
         setIsDialogOpen(true);
     };
 
@@ -382,7 +392,7 @@ export default function EventsPage() {
                             + New Event
                         </Button>
                     </DialogTrigger>
-                    <DialogContent className="bg-black border-white/10 max-w-md">
+                    <DialogContent className="bg-black border-white/10 max-w-md max-h-[90vh] overflow-y-auto">
                         <DialogHeader>
                             <DialogTitle className="text-white">
                                 {editingEvent ? "Edit Event" : "Create New Event"}
@@ -551,7 +561,13 @@ export default function EventsPage() {
                                 </div>
                             </div>
 
-                            {/* Hunt Settings */}
+                            <div className="grid grid-cols-2 gap-4">
+                                {(["default_min_players","default_max_players"] as const).map(key =>
+                                    <label key={key}>{key === "default_min_players" ? "Minimum players" : "Maximum players"}
+                                        <Input type="number" required min={1} max={100} value={formData[key]}
+                                            onChange={e => setFormData({...formData,[key]:e.target.value})}/>
+                                    </label>)}
+                            </div>
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="space-y-2">
                                     <Label className="text-gray-300">Hunt Duration (min)</Label>
@@ -632,12 +648,12 @@ export default function EventsPage() {
                                 <CardHeader className="flex flex-row items-center justify-between pb-2">
                                     <CardTitle className="text-white flex items-center gap-3 flex-wrap">
                                         {event.name}
-                                        {event.hunt_status === "active" && (
+                                        {!event.expired && event.hunt_status === "active" && (
                                             <Badge className="bg-green-500/20 text-green-400 border-green-500/50">
                                                 Active
                                             </Badge>
                                         )}
-                                        {event.hunt_status === "active" && (
+                                        {!event.expired && event.hunt_status === "active" && (
                                             <Badge className="bg-yellow-500/20 text-yellow-400 border-yellow-500/50 animate-pulse">
                                                 🎮 Hunt LIVE
                                             </Badge>
@@ -647,7 +663,8 @@ export default function EventsPage() {
                                                 Hunt Ended
                                             </Badge>
                                         )}
-                                        {event.hunt_status === "paused" && <Badge>Hunt Paused</Badge>}
+                                        {event.expired && <Badge>Expired</Badge>}
+                                        {!event.expired && event.hunt_status === "paused" && <Badge>Hunt Paused</Badge>}
                                         {!isHuntStarted && <Badge>Hunt Not Started</Badge>}
                                     </CardTitle>
                                     <div className="flex gap-2 flex-wrap">
@@ -711,7 +728,7 @@ export default function EventsPage() {
                                                         </span>
                                                     </div>
                                                     <Button
-                                                        disabled={actionId === event.id}
+                                                        disabled={event.expired || actionId === event.id}
                                                         size="sm"
                                                         onClick={() => pauseHunt(event, event.hunt_status === "paused" ? "resume" : "pause")}
                                                     >{event.hunt_status === "paused" ? "Resume Hunt" : "Pause Hunt"}</Button>

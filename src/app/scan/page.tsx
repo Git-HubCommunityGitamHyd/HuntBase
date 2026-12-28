@@ -24,6 +24,7 @@ function ScanContent() {
     const [manualCode, setManualCode] = useState("");
     const [showManualInput, setShowManualInput] = useState(false);
     const mounted = useRef(true);
+    const [blocked,setBlocked] = useState(false);
     const locked = useRef(false);
     const cameraGeneration = useRef(0);
     const queue = useRef(Promise.resolve());
@@ -90,6 +91,7 @@ function ScanContent() {
 
         // Lock scanning & halt camera
         locked.current = true;
+        setBlocked(true);
         setIsProcessing(true);
         await stopScanner();
         setIsScanning(false);
@@ -107,7 +109,8 @@ function ScanContent() {
         if (!activeTeam) {
             setResult({ success: false, message: "Please log in with your team account first." });
             setIsProcessing(false);
-            locked.current = false;
+            lastScannedRef.current = "";
+            locked.current = false; setBlocked(false);
             return;
         }
 
@@ -148,7 +151,7 @@ function ScanContent() {
             } else {
                 // For non-fatal errors (e.g. wrong clue), allow trying again after delay
                 timeout.current = setTimeout(() => {
-                    locked.current = false;
+                    locked.current = false; setBlocked(false);
                     lastScannedRef.current = "";
                 }, 3000);
             }
@@ -157,7 +160,7 @@ function ScanContent() {
             console.error("Scan processing error:", error);
             setResult({ success: false, message: "Network error processing QR code. Please check your connection." });
             timeout.current = setTimeout(() => {
-                locked.current = false;
+                locked.current = false; setBlocked(false);
                 lastScannedRef.current = "";
             }, 3000);
         } finally {
@@ -260,7 +263,7 @@ function ScanContent() {
                     >
                         ← Back to Clues
                     </Button>
-                    <span className="text-xs uppercase tracking-wider font-semibold text-accent bg-card border border-border px-2.5 py-1 rounded-full">
+                    <span className="min-w-0 [overflow-wrap:anywhere] text-xs uppercase tracking-wider font-semibold text-accent bg-card border border-border px-2.5 py-1 rounded-full">
                         {localTeam?.team_name || "HuntBase Scanner"}
                     </span>
                 </div>
@@ -338,12 +341,10 @@ function ScanContent() {
                     ) : result && !result.success ? (
                         <Button
                             onClick={() => {
-                                clearTimeout(timeout.current);
                                 setResult(null);
-                                locked.current = false;
-                                lastScannedRef.current = "";
                                 startScanner();
                             }}
+                            disabled={blocked}
                             className="w-full h-13 text-base font-bold rounded-lg shadow-lg"
                         >
                             🔄 Try Scanning Again
@@ -351,6 +352,7 @@ function ScanContent() {
                     ) : !isScanning ? (
                         <Button
                             onClick={startScanner}
+                            disabled={blocked}
                             className="w-full h-13 text-base font-bold rounded-lg shadow-lg transition-transform active:scale-[0.98]"
                         >
                             Start Camera Scanner
@@ -362,6 +364,7 @@ function ScanContent() {
                                 setIsScanning(false);
                             }}
                             variant="secondary"
+                            disabled={blocked}
                             className="w-full h-13 text-base rounded-lg"
                         >
                             Pause Camera
@@ -394,11 +397,10 @@ function ScanContent() {
                                 <Button
                                     onClick={() => {
                                         if (manualCode.trim()) {
-                                            processQRCode(manualCode.trim());
-                                            setManualCode("");
+                                            void processQRCode(manualCode.trim());
                                         }
                                     }}
-                                    disabled={!manualCode.trim() || isProcessing || !!result?.success}
+                                    disabled={blocked || !manualCode.trim() || isProcessing || !!result?.success}
                                     className="rounded-lg font-bold"
                                 >
                                     Verify

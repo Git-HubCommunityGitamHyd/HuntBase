@@ -1,3 +1,4 @@
+import { validBody, invalidInput, isId } from "@/lib/requests";
 import { count, eq, inArray } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -10,7 +11,9 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     if (auth instanceof NextResponse) return auth;
 
     const { id } = await params;
-    const body = await request.json().catch(() => ({}));
+    if (!isId(id)) return invalidInput();
+    const body = await request.json().catch(() => null);
+    if (!validBody(body)) return invalidInput();
     const { new_team_id } = body;
     if (!id || !new_team_id) {
       return NextResponse.json({ success: false, message: "Player ID and new team ID required" }, { status: 400 });

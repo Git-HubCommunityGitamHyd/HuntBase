@@ -27,7 +27,7 @@ export const teams = pgTable(
 
     minPlayers: integer("min_players").notNull().default(2),
     maxPlayers: integer("max_players").notNull().default(4),
-    registrationStatus: text("registration_status").notNull().default("open"),
+    registrationStatus: text("registration_status").notNull().default("pending"),
     isDisqualified: boolean("is_disqualified").notNull().default(false),
     score: integer("score").notNull().default(0),
     currentStep: integer("current_step").notNull().default(0),
@@ -39,7 +39,7 @@ export const teams = pgTable(
     check("teams_current_step_check", sql`${t.currentStep} >= 0`),
     check(
       "teams_registration_status_check",
-      sql`${t.registrationStatus} in ('open', 'full', 'closed')`
+      sql`${t.registrationStatus} in ('pending', 'open', 'full', 'closed')`
     ),
     check(
       "teams_player_limits_check",
@@ -67,6 +67,7 @@ export const teamMembers = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
     (t) => [
+    uniqueIndex("member_username_ci").on(sql`lower(${t.username})`),
     index("team_members_team_idx").on(t.teamId),
     // One verified account per email address.
     uniqueIndex("team_members_verified_email_idx")

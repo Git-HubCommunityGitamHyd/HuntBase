@@ -63,8 +63,8 @@ export default function ProgressPage() {
                 {/* Stats Card */}
                 <Card className="bg-card rounded-lg border-border">
                     <CardHeader>
-                        <CardTitle className="text-foreground flex items-center justify-between">
-                            <div>
+                        <CardTitle className="text-foreground flex items-center justify-between gap-3">
+                            <div className="min-w-0 [overflow-wrap:anywhere]">
                                 <span>{localTeam.team_name}</span>
                                 {player?.player_name && (
                                     <span className="text-muted-foreground text-sm font-normal ml-2">
@@ -72,7 +72,7 @@ export default function ProgressPage() {
                                     </span>
                                 )}
                             </div>
-                            <Badge className="bg-secondary text-secondary-foreground border-border">
+                            <Badge className="shrink-0 whitespace-nowrap bg-secondary text-secondary-foreground border-border">
                                 {localTeam.score} pts
                             </Badge>
                         </CardTitle>

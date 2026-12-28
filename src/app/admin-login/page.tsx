@@ -9,10 +9,10 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
-import { safeReturn } from "@/lib/auth/redirects";
+import { adminReturn } from "@/lib/auth/redirects";
 
-function getSafeRedirectUrl() {
-    return safeReturn(new URLSearchParams(window.location.search).get("redirect"), true);
+function getSafeRedirectUrl(role: string) {
+    return adminReturn(new URLSearchParams(window.location.search).get("redirect"), role);
 }
 
 export default function AdminLoginPage() {
@@ -43,7 +43,7 @@ export default function AdminLoginPage() {
                     const data = await res.json();
                     if (!isMountedRef.current) return;
                     if (data?.success && data?.admin) {
-                        router.replace(getSafeRedirectUrl());
+                        router.replace(getSafeRedirectUrl(data.admin.role));
                         return;
                     }
                 }
@@ -82,7 +82,7 @@ export default function AdminLoginPage() {
             const data = await response.json();
 
             if (data.success) {
-                router.replace(getSafeRedirectUrl());
+                router.replace(getSafeRedirectUrl(data.admin.role));
             } else {
                 setError(data.message || "Invalid credentials");
             }

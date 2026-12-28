@@ -27,7 +27,7 @@ const nextConfig: NextConfig = {
     return [
       {
         // Cache static assets aggressively
-        source: '/:all*(svg|jpg|png|gif|ico|woff|woff2)',
+        source: '/:all*(webp|svg|jpg|png|gif|ico|woff|woff2)',
         headers: [
           {
             key: 'Cache-Control',
@@ -46,8 +46,8 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        // Cache API responses for short period
-        source: '/api/:path*',
+        // Published branding must revalidate. Other API responses remain private.
+        source: '/api/:path((?!assets/).*)',
         headers: [
           {
             key: 'Cache-Control',

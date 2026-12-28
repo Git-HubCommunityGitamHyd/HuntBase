@@ -4,7 +4,7 @@ import { themeScope } from "@/lib/player-theme";
 import type { Branding } from "@/lib/branding";
 import { PlayerBranding } from "@/components/Branding";
 import type { Theme } from "@/lib/theme";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { safeReturn } from "@/lib/auth/redirects";
 import Link from "next/link";
@@ -28,6 +28,8 @@ interface AvailableTeam {
     theme: Theme;
     id: string;
     team_name: string;
+    event_name: string;
+    organization_name: string;
     current_members: number;
     max_players: number;
 }
@@ -44,24 +46,33 @@ export default function RegisterPage() {
     const [isLoading, setIsLoading] = useState(false);
     const [fetchingTeams, setFetchingTeams] = useState(true);
 
+    const pending = useRef<AbortController | null>(null);
+    const [unavailable,setUnavailable] = useState(false);
     useEffect(() => {
         fetchAvailableTeams();
+        window.addEventListener("online", fetchAvailableTeams);
+        return () => { pending.current?.abort(); pending.current = null; window.removeEventListener("online", fetchAvailableTeams); };
     }, []);
 
     const fetchAvailableTeams = async () => {
+        setFetchingTeams(true);
+        pending.current?.abort();
         const controller = new AbortController();
+        pending.current = controller;
         const timeoutId = setTimeout(() => controller.abort(), 5000);
         try {
             const response = await fetch("/api/teams/available", { signal: controller.signal });
             const data = await response.json();
-            if (data.success) {
-                setTeams(data.data || []);
-            }
-        } catch (err) {
-            console.error("Error fetching teams:", err);
+            if (pending.current !== controller) return;
+            if (!response.ok || !data.success || !Array.isArray(data.data)) throw new Error();
+            setUnavailable(false);
+            setTeams(data.data);
+            setSelectedTeam(id => data.data.some((team:AvailableTeam) => team.id === id) ? id : "");
+        } catch {
+            if (pending.current === controller) setUnavailable(true);
         } finally {
             clearTimeout(timeoutId);
-            setFetchingTeams(false);
+            if (pending.current === controller) setFetchingTeams(false);
         }
     };
 
@@ -158,6 +169,10 @@ export default function RegisterPage() {
                         <div className="flex justify-center py-8">
                             <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-white"></div>
                         </div>
+                    ) : unavailable ? (
+                        <div role="alert">Unable to load teams. Check your connection.
+                            <Button type="button" onClick={fetchAvailableTeams}>Retry</Button>
+                        </div>
                     ) : teams.length === 0 ? (
                         <div className="text-center py-8">
                             <p className="text-gray-400 themed:text-muted-foreground mb-4">No teams available for registration yet.</p>
@@ -182,10 +197,10 @@ export default function RegisterPage() {
                                             <SelectItem
                                                 key={team.id}
                                                 value={team.id}
-                                                className="text-white themed:text-foreground hover:bg-white/10"
+                                                className="whitespace-normal [overflow-wrap:anywhere] text-white themed:text-foreground hover:bg-white/10"
                                                 disabled={team.current_members >= team.max_players}
                                             >
-                                                {team.team_name} ({team.current_members}/{team.max_players})
+                                                {team.organization_name} / {team.event_name} / {team.team_name} ({team.current_members}/{team.max_players})
                                                 {team.current_members >= team.max_players && " - Full"}
                                             </SelectItem>
                                         ))}

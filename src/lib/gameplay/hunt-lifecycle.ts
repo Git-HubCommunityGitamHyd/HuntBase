@@ -10,6 +10,7 @@ export interface HuntLifecycleEvent {
     startTime: Date;
     endTime: Date;
     huntStartedAt: Date | null;
+    huntEndedAt?: Date | null;
     huntDurationMinutes: number;
 }
 
@@ -103,7 +104,7 @@ export function validateHuntActiveState(
         };
     }
 
-    if (now > event.endTime) {
+    if (now >= event.endTime) {
         return {
             allowed: false,
             status: 403,
@@ -115,7 +116,7 @@ export function validateHuntActiveState(
     const activeHuntElapsedMs = calculateActiveElapsedTimeMs(event.huntStartedAt, now, pauses);
     const maxDurationMs = event.huntDurationMinutes * 60_000;
 
-    if (activeHuntElapsedMs > maxDurationMs) {
+    if (activeHuntElapsedMs >= maxDurationMs) {
         return {
             allowed: false,
             status: 403,
@@ -126,11 +127,24 @@ export function validateHuntActiveState(
     return { allowed: true };
 }
 
+export function effectiveEnd(event: HuntLifecycleEvent, pauses: PauseRecord[], now: Date) {
+    const cap = Math.min(+now, +event.endTime, event.huntEndedAt?.getTime() ?? Infinity);
+    if (!event.huntStartedAt) return new Date(cap);
+    let deadline = +event.huntStartedAt + event.huntDurationMinutes * 60000;
+    for (const pause of [...pauses].sort((a,b) => +new Date(a.pausedAt) - +new Date(b.pausedAt))) {
+        const start = Math.max(+event.huntStartedAt,+new Date(pause.pausedAt));
+        if (start >= deadline || start >= cap) break;
+        deadline += Math.max(0,(pause.resumedAt ? +new Date(pause.resumedAt) : cap) - start);
+    }
+    return new Date(Math.min(cap,deadline));
+}
+
 export function gameClock(event: HuntLifecycleEvent, pauses: PauseRecord[], now: Date, finished: boolean) {
-    const elapsed = event.huntStartedAt ? calculateActiveElapsedTimeMs(event.huntStartedAt, now, pauses) : 0;
-    const remainingMs = Math.max(0, event.huntDurationMinutes * 60000 - elapsed);
+    const end = effectiveEnd(event, pauses, now);
+    const elapsed = event.huntStartedAt ? calculateActiveElapsedTimeMs(event.huntStartedAt, end, pauses) : 0;
+    const remainingMs = Math.max(0, Math.min(+event.endTime - +end, event.huntDurationMinutes * 60000 - elapsed));
     const state = finished ? "completed"
-        : event.huntStatus === "completed" || now > event.endTime || (!event.isActive && event.huntStartedAt) ? "stopped"
+        : event.huntStatus === "completed" || remainingMs === 0 || now >= event.endTime || (!event.isActive && event.huntStartedAt) ? "stopped"
         : !event.huntStartedAt || now < event.startTime || !event.isActive ? "waiting"
         : event.huntStatus === "paused" ? "paused"
         : validateHuntActiveState(event, pauses, now).allowed ? "active" : "stopped";

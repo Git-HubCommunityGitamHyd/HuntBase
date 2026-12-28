@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -21,56 +21,24 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     const [admin, setAdmin] = useState<{ username: string; role: string } | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-    const isMountedRef = useRef(true);
-
-    // Verify the admin session with the server
+    const [offline,setOffline] = useState(false);
     useEffect(() => {
-        isMountedRef.current = true;
+        let live = true;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-
-        async function verifySession() {
-            try {
-                // Always verify with server (authoritative)
-                const res = await fetch("/api/auth/me", { signal: controller.signal });
-
-                if (!isMountedRef.current) return;
-
-                if (res.ok) {
-                    const data = await res.json();
-                    if (!isMountedRef.current) return;
-                    if (data?.success && data?.admin) {
-                        setAdmin(data.admin);
-                        if (isMountedRef.current) setIsLoading(false);
-                        return;
-                    }
-                }
-                // 401 or invalid response - clear and redirect
-                if (isMountedRef.current) {
-                    setIsLoading(false);
-                    router.replace(`/admin-login?redirect=${encodeURIComponent(pathname + location.search)}`);
-                }
-            } catch (err) {
-                if (!isMountedRef.current) return;
-                console.error("Session verification error:", err);
-                if (isMountedRef.current) {
-                    setIsLoading(false);
-                    router.replace(`/admin-login?redirect=${encodeURIComponent(pathname + location.search)}`);
-                }
-            } finally {
-                if (isMountedRef.current) {
-                    clearTimeout(timeoutId);
-                }
-            }
-        }
-
-        verifySession();
-
-        return () => {
-            isMountedRef.current = false;
-            controller.abort();
-            clearTimeout(timeoutId);
-        };
+        const timer = setTimeout(() => controller.abort(), 15000);
+        fetch("/api/auth/me", {signal:controller.signal,cache:"no-store"}).then(async res => {
+            if (!live) return;
+            if (res.status === 401) return router.replace(`/admin-login?redirect=${encodeURIComponent(pathname + location.search)}`);
+            if (!res.ok) throw new Error();
+            const {admin} = await res.json();
+            if (!live) return;
+            if (!admin) return router.replace("/admin-login");
+            if (pathname.startsWith("/super-admin") && admin.role !== "super_admin") return router.replace("/admin/events");
+            if (pathname === "/admin/theme" && admin.role === "super_admin") return router.replace("/super-admin/organizations");
+            setAdmin(admin);
+            setIsLoading(false);
+        }).catch(() => { if (live) setOffline(true); }).finally(() => clearTimeout(timer));
+        return () => {live = false; controller.abort(); clearTimeout(timer);};
     }, [router, pathname]);
 
     const handleLogout = async () => {
@@ -84,6 +52,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         }
     };
 
+    if (offline) return <div role="alert">Unable to verify session. <Button onClick={() => location.reload()}>Retry</Button></div>;
     if (isLoading) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-black">
@@ -125,11 +94,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             >
                 <div className="p-6 border-b border-white/10">
                     <h1 className="text-xl font-bold text-white">HuntBase Admin</h1>
-                    <p className="text-sm text-gray-400 mt-1">Club Admin Dashboard</p>
+                    <p className="text-sm text-gray-400 mt-1">{admin.role === "super_admin" ? <Link href="/super-admin">Superadmin dashboard</Link> : "Club Admin Dashboard"}</p>
                 </div>
 
                 <nav className="p-4 space-y-1">
-                    {navItems.map((item) => (
+                    {navItems.filter(item => item.href !== "/admin/theme" || admin.role === "club_admin").map((item) => (
                         <Link
                             key={item.href}
                             href={item.href}

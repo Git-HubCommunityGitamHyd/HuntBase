@@ -1,3 +1,4 @@
+import { invalidInput, isId } from "@/lib/requests";
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -10,6 +11,7 @@ export async function GET(
 ) {
   try {
     const { id } = await params;
+    if (!isId(id)) return invalidInput();
     if (!id) {
       return NextResponse.json({ success: false, message: "Team ID is required" }, { status: 400 });
     }

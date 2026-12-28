@@ -120,3 +120,12 @@ test("production startup requires separate secrets and provider configuration", 
     process.env = env;
   }
 });
+
+test("admin routes are scoped by role and trailing allowlist separators are ignored", async () => {
+  const {adminReturn,decoyDestination} = await import("./redirects");
+  assert.equal(adminReturn(null,"super_admin"),"/super-admin");
+  assert.equal(adminReturn("/super-admin/monitor","club_admin"),"/admin/events");
+  assert.equal(adminReturn("/admin/theme","super_admin"),"/super-admin/organizations");
+  assert.equal(decoyDestination("https://example.org/test","example.org, "),"https://example.org/test");
+  assert.equal(decoyDestination("https://example.org/test","example.org, *"),null);
+});

@@ -40,6 +40,9 @@ export async function proxy(request: NextRequest) {
   }
 
   const requestHeaders = new Headers(request.headers);
+  for (const key of Array.from(requestHeaders.keys())) {
+    if (key.startsWith("x-user-") || key === "x-organization-id") requestHeaders.delete(key);
+  }
   requestHeaders.set("x-user-id", session.id);
   requestHeaders.set("x-user-role", session.role);
   if (session.organizationId) {

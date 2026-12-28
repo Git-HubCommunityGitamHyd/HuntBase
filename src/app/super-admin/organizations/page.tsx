@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandingUpload } from "@/app/admin/theme/BrandingUpload";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,6 +19,8 @@ interface Organization {
     id: string;
     name: string;
     slug: string;
+    logoUrl: string | null;
+    bannerUrl: string | null;
     description: string | null;
     createdAt: string;
 }
@@ -26,6 +29,7 @@ export default function SuperAdminOrganizationsPage() {
     const [orgs, setOrgs] = useState<Organization[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [isDialogOpen, setIsDialogOpen] = useState(false);
+    const [editing,setEditing] = useState("");
     const [name, setName] = useState("");
     const [slug, setSlug] = useState("");
     const [description, setDescription] = useState("");
@@ -56,14 +60,14 @@ export default function SuperAdminOrganizationsPage() {
 
         try {
             const res = await fetch("/api/super-admin/organizations", {
-                method: "POST",
+                method: editing ? "PUT" : "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name, slug, description }),
+                body: JSON.stringify({ id: editing, name, slug, description }),
             });
             const data = await res.json();
 
             if (data.success) {
-                setSuccess("Organization created successfully!");
+                setSuccess("Organization saved");
                 setIsDialogOpen(false);
                 setName("");
                 setSlug("");
@@ -87,14 +91,14 @@ export default function SuperAdminOrganizationsPage() {
                 </div>
 
                 <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-                    <DialogTrigger asChild>
+                    <DialogTrigger asChild onClick={() => {setEditing(""); setName(""); setSlug(""); setDescription(""); setError("");}}>
                         <Button className="bg-white hover:bg-gray-200 text-black">
                             + New Organization
                         </Button>
                     </DialogTrigger>
                     <DialogContent className="bg-black border-white/10 max-w-md">
                         <DialogHeader>
-                            <DialogTitle className="text-white">Create Organization</DialogTitle>
+                            <DialogTitle className="text-white">{editing ? "Save changes" : "Create Organization"}</DialogTitle>
                         </DialogHeader>
                         <form onSubmit={handleCreateOrg} className="space-y-4">
                             {error && (
@@ -108,7 +112,7 @@ export default function SuperAdminOrganizationsPage() {
                                     value={name}
                                     onChange={(e) => {
                                         setName(e.target.value);
-                                        setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]/g, "-"));
+                                        if (!editing) setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]/g, "-"));
                                     }}
                                     placeholder="GitHub Community GITAM"
                                     className="bg-zinc-900 border-white/10 text-white"
@@ -135,7 +139,7 @@ export default function SuperAdminOrganizationsPage() {
                                 />
                             </div>
                             <Button type="submit" className="w-full bg-white text-black hover:bg-gray-200">
-                                Create Organization
+                                {editing ? "Save changes" : "Create Organization"}
                             </Button>
                         </form>
                     </DialogContent>
@@ -171,6 +175,9 @@ export default function SuperAdminOrganizationsPage() {
                                 </CardTitle>
                             </CardHeader>
                             <CardContent>
+                                <Button onClick={() => {setEditing(org.id); setName(org.name); setSlug(org.slug); setDescription(org.description ?? ""); setError(""); setIsDialogOpen(true);}}>Edit organization</Button>
+                                {(["logo","banner"] as const).map(kind => <BrandingUpload key={kind} kind={kind} owner={org.id}
+                                    saved={kind === "logo" ? org.logoUrl : org.bannerUrl} onSaved={fetchOrgs} onPreview={() => {}} />)}
                                 <p className="text-sm text-gray-400">{org.description || "No description provided."}</p>
                             </CardContent>
                         </Card>

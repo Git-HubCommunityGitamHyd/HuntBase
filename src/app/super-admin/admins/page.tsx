@@ -1,75 +1,155 @@
 "use client";
+import { useState, useEffect } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
-import { useEffect, useState } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+type Admin = {
+  id: string;
+  username: string;
+  fullName: string;
+  email: string;
+  organizationId: string | null;
+  role: string;
+  isActive: boolean;
+  pending: boolean;
+};
+const endpoint = "/api/super-admin/admins";
 
-interface HostUser {
-    id: string;
-    username: string;
-    email: string;
-    fullName: string;
-    role: string;
-    isActive: boolean;
-}
-
-export default function SuperAdminAdminsPage() {
-    const [admins, setAdmins] = useState<HostUser[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
-
-    useEffect(() => {
-        async function fetchAdmins() {
-            try {
-                const res = await fetch("/api/super-admin/admins");
-                const data = await res.json();
-                if (data.success) {
-                    setAdmins(data.data || []);
-                }
-            } catch (err) {
-                console.error("Failed to fetch admins:", err);
-            } finally {
-                setIsLoading(false);
-            }
-        }
-        fetchAdmins();
-    }, []);
-
-    return (
-        <div className="space-y-6">
-            <div>
-                <h1 className="text-3xl font-bold text-white">Club Administrators</h1>
-                <p className="text-gray-400 mt-1">Manage platform administrators and club hosts</p>
+export default function Administrators() {
+  const [admins, setAdmins] = useState<Admin[]>([]);
+  const [orgs, setOrgs] = useState<{ id: string; name: string }[]>([]);
+  const [editing, setEditing] = useState<Admin>();
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function refresh() {
+    try {
+      const [accounts, clubs] = await Promise.all(
+        [endpoint, "/api/super-admin/organizations"].map((url) => fetch(url).then((r) => r.json())),
+      );
+      if (!accounts.success || !clubs.success) throw new Error();
+      setAdmins(accounts.data);
+      setOrgs(clubs.data);
+    } catch {
+      setMessage("Could not load accounts. Refresh to retry.");
+    }
+  }
+  useEffect(() => {
+    void refresh();
+  }, []);
+  async function save(body: object, method: string) {
+    setBusy(true);
+    try {
+      const res = await fetch(endpoint, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const result = await res.json();
+      if (res.ok) setEditing(undefined);
+      setMessage(
+        result.message ||
+          (res.ok ? (method === "PUT" ? "Changes saved" : "Setup email requested") : "Check the account details"),
+      );
+      await refresh();
+    } catch {
+      setMessage("Connection failed. Refresh before retrying.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="space-y-5 text-white">
+      <h1 className="text-3xl font-bold">Administrators</h1>
+      <form
+        key={editing?.id ?? "new"}
+        className="grid gap-4 rounded-xl border border-white/15 p-5 sm:grid-cols-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          if (
+            data.get("role") === "super_admin" &&
+            editing?.role !== "super_admin" &&
+            !confirm("Grant platform-wide superadmin access?")
+          )
+            return;
+          void save(
+            { ...Object.fromEntries(data), id: editing?.id, isActive: data.has("active") },
+            editing ? "PUT" : "POST",
+          );
+        }}
+      >
+        <label>
+          Full name
+          <Input name="fullName" defaultValue={editing?.fullName} required />
+        </label>
+        <label>
+          Username
+          <Input name="username" defaultValue={editing?.username} required />
+        </label>
+        <label>
+          Email
+          <Input name="email" type="email" readOnly={!!editing} defaultValue={editing?.email} required />
+        </label>
+        <label>
+          Role
+          <select className="block bg-zinc-900 p-2" name="role" defaultValue={editing?.role}>
+            <option value="club_admin">Club administrator</option>
+            <option value="super_admin">Superadmin</option>
+          </select>
+        </label>
+        <label>
+          Organization for club access
+          <select
+            className="block bg-zinc-900 p-2"
+            name="organizationId"
+            defaultValue={editing?.organizationId ?? ""}
+          >
+            <option value="">Select organization</option>
+            {orgs.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {editing && (
+          <label>
+            <input type="checkbox" name="active" defaultChecked={editing.isActive} /> Active
+          </label>
+        )}
+        <Button disabled={busy}>{editing ? "Save administrator" : "Email setup link"}</Button>
+        {editing && (
+          <Button type="button" onClick={() => setEditing(undefined)}>
+            Cancel
+          </Button>
+        )}
+      </form>
+      <p role="status">{message}</p>
+      {admins.map((a) => (
+        <div key={a.id} className="flex flex-wrap justify-between gap-3 border-b border-white/15 pb-3">
+          <div>
+            {a.fullName} ({a.username}) / {a.email}
+            <p className="text-zinc-400">
+              {a.role} / {orgs.find((o) => o.id === a.organizationId)?.name ?? "Platform"} /{" "}
+              {a.pending ? "Awaiting setup" : a.isActive ? "Active" : "Disabled"}
+            </p>
+          </div>
+          {a.pending ? (
+            <div className="flex gap-2">
+              <Button disabled={busy} onClick={() => save({ id: a.id, cancel: true }, "PUT")}>
+                Invalidate link
+              </Button>
+              <Button disabled={busy} onClick={() => save({ resend: true, id: a.id }, "POST")}>
+                Resend setup
+              </Button>
             </div>
-
-            {isLoading ? (
-                <div className="flex justify-center py-12">
-                    <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-white"></div>
-                </div>
-            ) : admins.length === 0 ? (
-                <Card className="bg-zinc-900/50 border-white/10">
-                    <CardContent className="py-12 text-center text-gray-400">
-                        No administrators found.
-                    </CardContent>
-                </Card>
-            ) : (
-                <div className="grid gap-4">
-                    {admins.map((admin) => (
-                        <Card key={admin.id} className="bg-zinc-900/50 border-white/10">
-                            <CardHeader className="flex flex-row items-center justify-between pb-2">
-                                <CardTitle className="text-white flex items-center gap-3">
-                                    {admin.fullName} ({admin.username})
-                                    <Badge className={admin.role === "super_admin" ? "bg-purple-500/20 text-purple-400 border-purple-500/50" : "bg-blue-500/20 text-blue-400 border-blue-500/50"}>
-                                        {admin.role}
-                                    </Badge>
-                                </CardTitle>
-                            </CardHeader>
-                            <CardContent className="text-sm text-gray-400">
-                                <p>Email: <span className="text-white">{admin.email}</span></p>
-                            </CardContent>
-                        </Card>
-                    ))}
-                </div>
-            )}
+          ) : (
+            <Button disabled={busy} onClick={() => setEditing(a)}>
+              Edit
+            </Button>
+          )}
         </div>
-    );
+      ))}
+    </div>
+  );
 }
